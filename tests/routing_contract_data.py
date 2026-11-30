@@ -34,7 +34,8 @@ CONVERSATION_ROUTES = {
             r"callback:^subscription:trial$",
             r"callback:^product:input:terms:\d+$",
             r"callback:^product:req:(approve|approve24|custom|reject|requisites|confirm|notfound):\d+$",
-            r"callback:^product:input:(massdate|massremind|user_end:\d+|manualpay:\d+)$",
+            r"callback:^product:input:(massdate|massremind|"
+            r"(?:user_end|manualpay|personal_price_rub|monthly_ticket_limit):\d+)$",
         ),
         "state_routes": {
             0: ("message",),

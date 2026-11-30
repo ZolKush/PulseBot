@@ -15,7 +15,10 @@ from ...users.staff import (
     is_lead_or_owner_meta,
     is_owner_meta,
 )
+from ...users.validation import MAX_MONTHLY_TICKET_LIMIT
+from ..policy import MAX_PRICE_RUB, PLAN_MONTHS
 from . import state
+from .access_settings import ACCESS_SETTING_PARSERS, access_setting_available
 
 
 @require_admin
@@ -57,7 +60,7 @@ async def product_input_start_cb(
         )
     else:
         match = re.fullmatch(
-            r"product:input:(user_end|manualpay):(\d+)",
+            r"product:input:(user_end|manualpay|personal_price_rub|monthly_ticket_limit):(\d+)",
             data,
         )
         if not match:
@@ -80,11 +83,25 @@ async def product_input_start_cb(
                 show_alert=True,
             )
             return ConversationHandler.END
-        prompt = (
-            "Введите новую дату окончания в формате <code>ДД.ММ.ГГГГ ЧЧ:ММ</code>:"
-            if action == "user_end"
-            else "Введите дату окончания оплаченного доступа в формате <code>ДД.ММ.ГГГГ ЧЧ:ММ</code>:"
-        )
+        if action in ACCESS_SETTING_PARSERS:
+            if not is_owner_meta(actor):
+                await query.answer("Доступно только руководителю сервиса.", show_alert=True)
+                return ConversationHandler.END
+            if target is None or not access_setting_available(action, target):
+                await query.answer("Эта настройка недоступна для пользователя.", show_alert=True)
+                return ConversationHandler.END
+        prompt = {
+            "user_end": "Введите новую дату окончания в формате <code>ДД.ММ.ГГГГ ЧЧ:ММ</code>:",
+            "manualpay": "Введите дату окончания оплаченного доступа в формате <code>ДД.ММ.ГГГГ ЧЧ:ММ</code>:",
+            "personal_price_rub": (
+                f"Введите цену за {PLAN_MONTHS} месяца в целых рублях от 1 до {MAX_PRICE_RUB}.\n"
+                "<code>0</code> возвращает стандартную цену."
+            ),
+            "monthly_ticket_limit": (
+                f"Введите число новых тикетов за календарный месяц от 1 до {MAX_MONTHLY_TICKET_LIMIT}.\n"
+                "<code>0</code> снимает месячный лимит."
+            ),
+        }[action]
     await query.answer()
     state.clear_request_context(context)
     context_state = state.context_data(context)

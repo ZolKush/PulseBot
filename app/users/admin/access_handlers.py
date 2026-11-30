@@ -17,10 +17,9 @@ from ..states import ADMIN_USER_MENU
 from ..views import (
     confirm_access_kb,
     confirm_toggle_kb,
-    format_user_card,
     user_card_kb,
 )
-from .navigation import back_to_user_list
+from .navigation import back_to_user_list, render_user_card
 from .operations import update_access_state
 
 
@@ -33,7 +32,7 @@ async def action_access(
 ) -> int:
     if meta.get("role") == "admin":
         await query.edit_message_text(
-            format_user_card(meta) + "\n\n" + ui_warn_text("доступ администраторов здесь изменять нельзя."),
+            await render_user_card(meta) + "\n\n" + ui_warn_text("доступ администраторов здесь изменять нельзя."),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )
@@ -44,7 +43,7 @@ async def action_access(
     else:
         action = "разбанить" if current_state == "blocked" else "одобрить доступ"
     await query.edit_message_text(
-        format_user_card(meta) + f"\n\n{ui_warn_text(f'Подтвердите действие: {action}.')}",
+        await render_user_card(meta) + f"\n\n{ui_warn_text(f'Подтвердите действие: {action}.')}",
         parse_mode=ParseMode.HTML,
         reply_markup=confirm_access_kb(
             user_id,
@@ -64,7 +63,7 @@ async def action_toggle(
     del context
     if meta.get("role") == "admin":
         await query.edit_message_text(
-            format_user_card(meta) + "\n\n" + ui_warn_text("администраторов банить нельзя."),
+            await render_user_card(meta) + "\n\n" + ui_warn_text("администраторов банить нельзя."),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )
@@ -72,7 +71,7 @@ async def action_toggle(
     state = str(meta.get("access_state") or ("approved" if meta.get("enabled", True) else "blocked"))
     action = "забанить" if state == "approved" else ("разбанить" if state == "blocked" else "одобрить доступ")
     await query.edit_message_text(
-        format_user_card(meta) + f"\n\n{ui_warn_text(f'Подтвердите действие: {action}.')}",
+        await render_user_card(meta) + f"\n\n{ui_warn_text(f'Подтвердите действие: {action}.')}",
         parse_mode=ParseMode.HTML,
         reply_markup=confirm_toggle_kb(user_id, access_state=state),
     )
@@ -101,7 +100,7 @@ async def action_toggle_apply(
         return await back_to_user_list(query, context)
     if outcome == "admin":
         await query.edit_message_text(
-            format_user_card(updated) + "\n\n" + ui_warn_text("администраторов банить нельзя."),
+            await render_user_card(updated) + "\n\n" + ui_warn_text("администраторов банить нельзя."),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )
@@ -109,7 +108,7 @@ async def action_toggle_apply(
     if outcome in {"already", "invalid"}:
         note = "Статус пользователя уже установлен." if outcome == "already" else "Некорректное действие."
         await query.edit_message_text(
-            format_user_card(updated) + "\n\n" + ui_warn_text(note),
+            await render_user_card(updated) + "\n\n" + ui_warn_text(note),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )
@@ -123,7 +122,7 @@ async def action_toggle_apply(
         extra={"user_id": actor_id, "action": "access_toggle"},
     )
     await query.edit_message_text(
-        format_user_card(updated) + "\n\n" + ui_ok_text("Статус пользователя обновлён."),
+        await render_user_card(updated) + "\n\n" + ui_ok_text("Статус пользователя обновлён."),
         parse_mode=ParseMode.HTML,
         reply_markup=user_card_kb(user_id),
     )

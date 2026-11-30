@@ -7,6 +7,7 @@ from datetime import datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from ...bot.text_limits import clip_plain_text
 from ...bot.ui import btn_back, btn_home, clip_text, pager_row
 from ...config import TZ
 from ..zabbix import Host, Metric, Problem
@@ -182,6 +183,19 @@ def _staff_issue(issue: Problem, location: str) -> str:
         comment_limit = 180 if issue.source_host_name else 220
         lines.append(f"💬 Комментарий: {_label(issue.comment, comment_limit)}")
     return "\n".join(lines)
+
+
+def problem_notice(issue: Problem, hosts: tuple[Host, ...]) -> str:
+    severity = f"{_SEVERITY_MARKS[issue.severity]} {_STAFF_SEVERITIES[issue.severity]}"
+    names = ", ".join(_host_title(host) for host in hosts)
+    lines = [
+        "⚠️ Обнаружена проблема с сервером",
+        f"{severity} · {_label(issue.name, 220)} · #{issue.event_id}",
+        f"📍 {names}",
+    ]
+    if issue.source_host_name:
+        lines.append(f"Источник проверки · {_label(issue.source_host_name, 80)}")
+    return clip_plain_text("\n".join(lines), 4096)
 
 
 def problem_list(

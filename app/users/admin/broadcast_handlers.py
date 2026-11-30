@@ -36,14 +36,13 @@ from ..states import (
     ADMIN_USER_MSG_TEXT,
 )
 from ..views import (
-    format_user_card,
     user_card_kb,
     users_all_confirm_kb,
     users_all_kb,
     users_list_kb,
     users_list_title,
 )
-from .navigation import conversation_data, get_users_filter
+from .navigation import conversation_data, get_users_filter, render_user_card
 from .operations import queue_broadcast, queue_direct_message
 
 BROADCAST_AUDIENCE_KEY = "users_all_broadcast_audience"
@@ -254,7 +253,7 @@ async def users_user_msg_text(update: Update, context: ContextTypes.DEFAULT_TYPE
     if message:
         await message.reply_text(ui_ok_text("Сообщение сохранено в очереди отправки"))
         result = await message.reply_text(
-            format_user_card(meta),
+            await render_user_card(meta),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )

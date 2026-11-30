@@ -17,6 +17,7 @@ from ...users.staff import (
     staff_public_signature,
     staff_title_label,
 )
+from ..policy import subscription_price
 from . import state
 from .eligibility import is_eligible_paid_subscriber
 from .operations import queue_message
@@ -43,7 +44,10 @@ def manual_reminder_text(
     if target:
         lines.append(f"Следующий период до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>")
     if payment_profile_ready(settings):
-        lines.extend(["", clip_html(render_payment_template(settings, access_until=target), limit=2600)])
+        requisites = render_payment_template(
+            settings, access_until=target, amount_rub=subscription_price(settings, meta)
+        )
+        lines.extend(["", clip_html(requisites, limit=2600)])
     if can_report_payment:
         lines.extend(
             [

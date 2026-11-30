@@ -22,12 +22,11 @@ from ..states import (
     MAX_USER_NICK_LEN,
 )
 from ..views import (
-    format_user_card,
     user_card_kb,
     users_list_kb,
     users_list_title,
 )
-from .navigation import conversation_data, get_users_filter
+from .navigation import conversation_data, get_users_filter, render_user_card
 from .operations import assign_connection, update_nickname
 
 
@@ -92,7 +91,7 @@ async def users_user_nick_text(
     if message:
         await message.reply_text(ui_ok_text("Никнейм сохранён"))
         result = await message.reply_text(
-            format_user_card(updated),
+            await render_user_card(updated),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )
@@ -162,7 +161,7 @@ async def users_user_cfg_text(
     data.pop("subscription_delivery_mode", None)
     if message:
         result = await message.reply_text(
-            format_user_card(updated),
+            await render_user_card(updated),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )

@@ -12,6 +12,7 @@ from ...messaging.review_sync import sync_service_review_messages
 from ...runtime.logging import logger
 from ...storage import UserData, update_user_data
 from ..connections import trial_access_expired
+from ..policy import subscription_price
 from . import state
 from .eligibility import is_paid_subscriber
 from .operations import owner_meta_from_config, queue_message
@@ -41,7 +42,10 @@ def automatic_reminder_text(
     if target:
         lines.append(f"Следующий период до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>")
     if payment_profile_ready(settings):
-        lines.extend(["", clip_html(render_payment_template(settings, access_until=target), limit=2600)])
+        requisites = render_payment_template(
+            settings, access_until=target, amount_rub=subscription_price(settings, meta)
+        )
+        lines.extend(["", clip_html(requisites, limit=2600)])
     if target and payment_profile_ready(settings):
         lines.extend(
             [

@@ -63,6 +63,7 @@ DEFAULT_ROUTES = (
     r"callback:^menu:subscription$",
     r"callback:^status:hosts:[0-9]{1,9}$",
     r"callback:^status:issues:[0-9]{1,9}$",
+    r"callback:^status:alert:issues$",
     r"callback:^status:host:[0-9]{1,20}$",
     r"callback:^status:(?:metrics|hostissues):[0-9]{1,20}:[0-9]{1,9}$",
     r"callback:^status:metrics:[0-9]{1,20}:(?:load|disk|network|docker|remnawave|web):[0-9]{1,9}$",
@@ -75,6 +76,7 @@ NON_BLOCKING_ROUTES = (
     r"callback:^menu:status$",
     r"callback:^status:hosts:[0-9]{1,9}$",
     r"callback:^status:issues:[0-9]{1,9}$",
+    r"callback:^status:alert:issues$",
     r"callback:^status:host:[0-9]{1,20}$",
     r"callback:^status:(?:metrics|hostissues):[0-9]{1,20}:[0-9]{1,9}$",
     r"callback:^status:metrics:[0-9]{1,20}:(?:load|disk|network|docker|remnawave|web):[0-9]{1,9}$",
@@ -87,6 +89,7 @@ DEFAULT_JOB_NAMES = (
     "outbox_delivery",
     "ticket_orphan_release",
     "subscription_lifecycle",
+    "zabbix_problem_alerts",
     "message_cleanup",
 )
 
@@ -166,6 +169,7 @@ def test_default_job_names_and_schedules_are_stable() -> None:
         "outbox_delivery": 10,
         "ticket_orphan_release": 60,
         "subscription_lifecycle": 60,
+        "zabbix_problem_alerts": 60,
         "message_cleanup": 1800,
     }
     for name, seconds in intervals.items():

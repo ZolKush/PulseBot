@@ -233,7 +233,7 @@ def confirm_access_kb(uid: int, *, desired_state: str, current_state: str) -> In
     )
 
 
-def format_user_card(meta: dict[str, Any]) -> str:
+def format_user_card(meta: dict[str, Any], *, captcha_label: str = "Статус недоступен") -> str:
     uid = meta.get("user_id", "-")
     role = meta.get("role", "user")
     nick = meta.get("nickname") or "-"
@@ -282,6 +282,7 @@ def format_user_card(meta: dict[str, Any]) -> str:
         "\n"
         "🔐 <b>Доступ</b>\n"
         f"• Статус: <b>{html_escape(status)}</b>\n"
+        f"• Cloudflare Turnstile: <b>{html_escape(captcha_label)}</b>\n"
         f"• Тип: <b>{html_escape(role_label)}</b>\n"
         f"• Уровень: <b>{html_escape(tier_label)}</b>\n"
         f"• Оплата: <b>{payment_label}</b>\n"

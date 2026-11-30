@@ -11,7 +11,9 @@ from app import storage
 from app.access import captcha
 from app.bot import routes
 from app.main import build_app
-from tests.product_support import _callback_update, _user
+from app.persistence.errors import PersistenceError
+from app.users.admin import navigation, users_pick
+from tests.product_support import _admin, _callback_update, _user
 
 
 def test_gate_only_registered_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,6 +96,32 @@ async def test_legacy_account_keeps_access_through_upgrade(isolated_storage: Non
     await captcha.captcha_guard(update, context)
     update.effective_message.reply_text.assert_not_awaited()
     assert not await storage.captcha_allowed(43)
+
+
+@pytest.mark.asyncio
+async def test_admin_user_card_distinguishes_captcha_results(
+    isolated_storage: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await storage.upsert_user_meta(1, _admin(1))
+    await storage.upsert_user_meta(42, _user(42))
+    storage.initialize_storage(storage.storage_data_dir(), captcha_enabled=True)
+    await storage.upsert_user_meta(43, _user(43))
+    await storage.upsert_user_meta(44, _user(44))
+    nonce = await storage.captcha_session(43)
+    assert await storage.captcha_claim(43, nonce, "verified")
+    assert await storage.captcha_finish(43, nonce, "verified", success=True)
+    storage.initialize_storage(storage.storage_data_dir(), captcha_enabled=False)
+
+    for uid, expected in [(42, "Проверка не требовалась"), (43, "✅ Пройдена"), (44, "Нет подтверждения")]:
+        update, context = _callback_update(1, f"users:user:{uid}")
+        await users_pick(update, context)
+        assert f"Cloudflare Turnstile: <b>{expected}</b>" in update.callback_query.edit_message_text.await_args.args[0]
+
+    monkeypatch.setattr(navigation, "get_captcha_status", AsyncMock(side_effect=PersistenceError))
+    update, context = _callback_update(1, "users:user:43")
+    await users_pick(update, context)
+    text = update.callback_query.edit_message_text.await_args.args[0]
+    assert "Cloudflare Turnstile: <b>Статус недоступен</b>" in text
 
 
 @pytest.mark.asyncio

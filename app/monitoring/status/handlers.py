@@ -63,7 +63,9 @@ async def _load_screen(
     return host_card(host, metrics, problems, index // HOSTS_PER_PAGE)
 
 
-async def _show(update: Update, *, view: str, page: int = 0, host_id: str = "", category: str = "") -> None:
+async def _show(
+    update: Update, *, view: str, page: int = 0, host_id: str = "", category: str = "", new_panel: bool = False
+) -> None:
     query = update.callback_query
     message = update.effective_message
     if message is None:
@@ -83,7 +85,9 @@ async def _show(update: Update, *, view: str, page: int = 0, host_id: str = "", 
         screen = await _load_screen(client, view, page, host_id, staff, category=category)
     except ZabbixError as error:
         logger.warning("Zabbix status request failed: %s", error, extra={"action": "zabbix_status_failed"})
-        retry = str(query.data) if query and query.data else "menu:status"
+        retry = "menu:status"
+        if query and query.data:
+            retry = "status:issues:0" if new_panel else str(query.data)
         screen = notice(UNAVAILABLE, retry)
 
     async with panel.lock:
@@ -94,7 +98,7 @@ async def _show(update: Update, *, view: str, page: int = 0, host_id: str = "", 
             return
         text, markup = screen
         preview = LinkPreviewOptions(is_disabled=True)
-        if query:
+        if query and not new_panel:
             try:
                 result = await query.edit_message_text(text, reply_markup=markup, link_preview_options=preview)
             except BadRequest as error:
@@ -116,6 +120,11 @@ async def status_issues_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     query = update.callback_query
     if query and isinstance(query.data, str):
         await _show(update, view="issues", page=int(query.data.rsplit(":", 1)[1]))
+
+
+@require_admin
+async def status_alert_issues_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _show(update, view="issues", new_panel=True)
 
 
 @require_admin

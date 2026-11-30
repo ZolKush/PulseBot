@@ -19,11 +19,12 @@ from ..states import (
     ADMIN_USER_MSG_TEXT,
     ADMIN_USER_NICK_TEXT,
 )
-from ..views import format_user_card, user_card_kb
+from ..views import user_card_kb
 from .access_handlers import action_access, action_toggle, action_toggle_apply
 from .navigation import (
     back_to_user_list,
     conversation_data,
+    render_user_card,
     resolve_user_or_redirect,
 )
 
@@ -210,7 +211,7 @@ async def users_user_menu(
         meta = get_user_meta(selected)
         if meta:
             await query.edit_message_text(
-                format_user_card(meta),
+                await render_user_card(meta),
                 parse_mode=ParseMode.HTML,
                 reply_markup=user_card_kb(selected),
             )

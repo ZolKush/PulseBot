@@ -67,12 +67,6 @@ def scope_line(scope: str | None, label: str = "") -> str:
     return f"• {prefix}: <b>{html_escape(scope_label(scope, label))}</b>"
 
 
-def maint_heading(urgency: object, status: str) -> str:
-    if str(urgency or "").lower() == "urgent":
-        return f"🚨🚨 <b>СРОЧНЫЕ ТЕХНИЧЕСКИЕ РАБОТЫ</b> 🚨🚨\n⚠️ <b>{html_escape(status)}</b>"
-    return f"🗓 <b>ПЛАНОВЫЕ ТЕХНИЧЕСКИЕ РАБОТЫ</b>\nℹ️ <b>{html_escape(status)}</b>"
-
-
 def hhmm_to_minutes(hours: int, minutes: int) -> int:
     return max(0, (int(hours) * 60) + int(minutes))
 

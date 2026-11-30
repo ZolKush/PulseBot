@@ -27,7 +27,7 @@ from ..policy import (
     MAX_CUSTOM_TRIAL_DURATION_HOURS,
     MIN_CUSTOM_TRIAL_DURATION_HOURS,
     PLAN_MONTHS,
-    standard_price,
+    subscription_price,
 )
 from . import state
 
@@ -117,7 +117,8 @@ def create_request(
         "payment_reported_at": timestamp if status == "payment_reported" else None,
     }
     if kind in {"purchase", "renewal"}:
-        request.update(amount_rub=standard_price(config.product_settings), period_months=PLAN_MONTHS)
+        user = config.authorized_users.get(str(user_id), {})
+        request.update(amount_rub=subscription_price(config.product_settings, user), period_months=PLAN_MONTHS)
     config.service_requests[str(request_id)] = request
     return request
 

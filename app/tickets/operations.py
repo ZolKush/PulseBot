@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any, cast
 
-from ..storage import ImportantData, UpdateAborted, update_important_data
+from ..config import TZ
+from ..storage import ImportantData, UpdateAborted, get_user_meta_copy, update_important_data
 from .history import _now_iso
 from .models import Ticket
 
@@ -18,11 +20,46 @@ class TicketFlowError(RuntimeError):
     pass
 
 
+class TicketQuotaReached(TicketFlowError):
+    def __init__(self, reset_at: datetime) -> None:
+        super().__init__("monthly_ticket_quota_reached")
+        self.reset_at = reset_at
+
+
 def _safe_int(value: object) -> int:
     try:
         return int(cast(Any, value or 0))
     except (TypeError, ValueError):
         return 0
+
+
+def monthly_ticket_reset_at(
+    tickets: dict[str, Any], *, user_id: int, limit: int | None, now: datetime
+) -> datetime | None:
+    if limit is None:
+        return None
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_month = (
+        month_start.replace(year=now.year + 1, month=1) if now.month == 12 else month_start.replace(month=now.month + 1)
+    )
+    used = 0
+    for ticket in tickets.values():
+        if not isinstance(ticket, dict) or _safe_int(ticket.get("user_id")) != user_id:
+            continue
+        timestamp = str(ticket.get("created_at") or "").strip()
+        if timestamp.endswith("Z"):
+            timestamp = timestamp[:-1] + "+00:00"
+        try:
+            created_at = datetime.fromisoformat(timestamp)
+        except ValueError:
+            continue
+        if created_at.tzinfo is None:
+            created_at = created_at.replace(tzinfo=now.tzinfo)
+        if month_start <= created_at < next_month:
+            used += 1
+            if used >= limit:
+                return next_month
+    return None
 
 
 def _ticket_can_user_reply(ticket: Ticket | TicketData, uid: int) -> bool:
@@ -48,8 +85,9 @@ def _build_ticket_record(
     urgency: str,
     text: str,
     attachment: dict[str, Any] | None = None,
+    created_at: str | None = None,
 ) -> TicketData:
-    now = _now_iso()
+    now = created_at or _now_iso()
     initial_message: TicketData = {
         "ts": now,
         "sender_role": "user",
@@ -122,17 +160,27 @@ async def create_ticket(
     attachment: dict[str, Any] | None,
     outbox_builder: TicketOutboxBuilder,
 ) -> TicketData:
-    conflict = False
+    failure: TicketFlowError | None = None
 
     def create(config: ImportantData) -> TicketData:
-        nonlocal conflict
+        nonlocal failure
+        # User and ticket writes share the storage façade lock for this callback.
+        current = get_user_meta_copy(user_id)
+        if not current or current.get("role") != "user" or current.get("access_state") != "approved":
+            failure = TicketFlowError("access_denied")
+            raise UpdateAborted()
         tickets = dict(config.tickets or {})
         for raw_ticket in tickets.values():
             if not isinstance(raw_ticket, dict):
                 continue
             if _safe_int(raw_ticket.get("user_id")) == user_id and str(raw_ticket.get("status", "open")) != "closed":
-                conflict = True
+                failure = TicketFlowError("open_ticket_exists")
                 raise UpdateAborted()
+        now = datetime.now(TZ)
+        reset_at = monthly_ticket_reset_at(tickets, user_id=user_id, limit=current.get("monthly_ticket_limit"), now=now)
+        if reset_at is not None:
+            failure = TicketQuotaReached(reset_at)
+            raise UpdateAborted()
         config.tickets_seq = max(int(config.tickets_seq or 0), 0) + 1
         created = _build_ticket_record(
             config.tickets_seq,
@@ -143,6 +191,7 @@ async def create_ticket(
             urgency=urgency,
             text=text,
             attachment=attachment,
+            created_at=now.isoformat(),
         )
         tickets[str(config.tickets_seq)] = created
         config.tickets = tickets
@@ -152,8 +201,7 @@ async def create_ticket(
     try:
         return await update_important_data(create)
     except UpdateAborted:
-        reason = "open_ticket_exists" if conflict else "creation_aborted"
-        raise TicketFlowError(reason) from None
+        raise (failure or TicketFlowError("creation_aborted")) from None
 
 
-__all__ = ["TicketFlowError", "create_ticket"]
+__all__ = ["TicketFlowError", "TicketQuotaReached", "create_ticket", "monthly_ticket_reset_at"]

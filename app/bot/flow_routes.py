@@ -154,7 +154,10 @@ def build_product_flow() -> NavigableConversationHandler:
             ),
             CallbackQueryHandler(
                 product_input_start_cb,
-                pattern=r"^product:input:(massdate|massremind|user_end:\d+|manualpay:\d+)$",
+                pattern=(
+                    r"^product:input:(massdate|massremind|"
+                    r"(?:user_end|manualpay|personal_price_rub|monthly_ticket_limit):\d+)$"
+                ),
             ),
         ],
         states={

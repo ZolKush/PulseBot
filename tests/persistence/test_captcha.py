@@ -25,9 +25,11 @@ async def test_activation_grandfathers_registered_accounts_once(tmp_path: Path) 
         },
     )
     storage.initialize_storage(tmp_path)
+    assert await storage.get_captcha_status(101) == "unverified"
     with closing(backend.connect()) as db:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='captcha_passes'").fetchone() is None
     storage.initialize_storage(tmp_path, captcha_enabled=True)
+    assert await storage.get_captcha_status(101) == "exempt"
     assert await storage.captcha_allowed(101)
     assert not await storage.captcha_allowed(102)
     with closing(backend.connect()) as db:
@@ -70,9 +72,12 @@ async def test_session_single_winner_and_durable_success(captcha_storage) -> Non
 
     storage.initialize_storage(storage.storage_data_dir(), captcha_enabled=True)
     assert await storage.captcha_allowed(101)
+    assert await storage.get_captcha_status(101) == "verified"
     assert storage.get_user_meta_copy(101) is None
     with closing(SQLiteBackend(storage.storage_data_dir()).connect()) as db:
         assert isinstance(db.execute("SELECT verified_at FROM captcha_passes WHERE user_id=101").fetchone()[0], int)
+    storage.initialize_storage(storage.storage_data_dir(), captcha_enabled=False)
+    assert await storage.get_captcha_status(101) == "verified"
 
 
 @pytest.mark.asyncio

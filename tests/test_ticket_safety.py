@@ -1,12 +1,83 @@
+import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from telegram.ext import ConversationHandler
 
+from app import storage
+from app.config import TZ
 from app.tickets import user_handlers
 from app.tickets.history import MAX_TICKET_MESSAGES_STORED, _append_ticket_message
-from app.tickets.operations import _build_ticket_record
+from app.tickets.operations import TicketFlowError, _build_ticket_record, create_ticket, monthly_ticket_reset_at
 from app.tickets.views import _format_ticket_for_admin, _format_ticket_for_user, _ticket_admin_kb
+from tests.product_support import _admin, _callback_update, _user
+
+
+def test_monthly_quota_uses_creation_time_in_bot_timezone() -> None:
+    month_start = datetime(2027, 12, 1, tzinfo=TZ)
+    start_utc = month_start.astimezone(timezone.utc)
+    tickets = {
+        "1": {"user_id": "42", "status": "closed", "created_at": (start_utc - timedelta(seconds=1)).isoformat()},
+        "2": {"user_id": 71, "status": "closed", "created_at": month_start.isoformat()},
+        "3": {"user_id": 42, "status": "closed", "created_at": "legacy-unknown"},
+    }
+    assert monthly_ticket_reset_at(tickets, user_id=42, limit=1, now=month_start) is None
+
+    tickets["4"] = {"user_id": 42, "status": "closed", "created_at": start_utc.strftime(" %Y-%m-%dT%H:%M:%SZ ")}
+    assert monthly_ticket_reset_at(tickets, user_id=42, limit=1, now=month_start) == datetime(2028, 1, 1, tzinfo=TZ)
+    assert monthly_ticket_reset_at(tickets, user_id=42, limit=None, now=month_start) is None
+    assert monthly_ticket_reset_at(tickets, user_id=42, limit=1, now=datetime(2028, 1, 1, tzinfo=TZ)) is None
+
+
+async def _create_test_ticket() -> dict:
+    return await create_ticket(
+        user_id=42,
+        user_name="User 42",
+        user_username=None,
+        subject="Проверка",
+        urgency="p3",
+        text="Описание проблемы",
+        attachment=None,
+        outbox_builder=lambda _config, _ticket: None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_monthly_quota_rechecked_on_confirmation_and_clearable(isolated_storage: None) -> None:
+    await storage.upsert_user_meta(1, _admin(1))
+    await storage.upsert_user_meta(42, _user(42))
+    ticket = await _create_test_ticket()
+    await storage.update_important_data(lambda config: config.tickets[str(ticket["id"])].update(status="closed"))
+
+    # The first form opened while the user had an unlimited quota.
+    await storage.upsert_user_meta(42, _user(42, monthly_ticket_limit=1))
+    update, context = _callback_update(42, "ticket:send")
+    context.user_data.update(ticket_subject="Новая проблема", ticket_urgency="p3", ticket_text="Описание проблемы")
+    assert await user_handlers.ticket_confirm(update, context) == ConversationHandler.END
+    assert "Месячный лимит тикетов исчерпан" in update.callback_query.edit_message_text.await_args.args[0]
+    assert context.user_data == {}
+    assert len(storage.get_all_tickets_snapshot()) == 1
+    assert storage.outbox_snapshot() == []
+
+    update, context = _callback_update(42, "menu:ticket")
+    assert await user_handlers.ticket_start(update, context) == ConversationHandler.END
+    assert "Новый тикет можно создать с" in update.callback_query.edit_message_text.await_args.args[0]
+
+    await storage.upsert_user_meta(42, _user(42))
+    assert (await _create_test_ticket())["id"] == 2
+    with pytest.raises(TicketFlowError, match="open_ticket_exists"):
+        await _create_test_ticket()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_confirmations_keep_single_open_ticket(isolated_storage: None) -> None:
+    await storage.upsert_user_meta(42, _user(42, monthly_ticket_limit=1))
+    results = await asyncio.gather(_create_test_ticket(), _create_test_ticket(), return_exceptions=True)
+    assert sum(isinstance(result, dict) for result in results) == 1
+    assert [str(result) for result in results if isinstance(result, Exception)] == ["open_ticket_exists"]
+    assert len(storage.get_all_tickets_snapshot()) == 1
 
 
 def test_ticket_history_retains_initial_message_when_trimmed() -> None:

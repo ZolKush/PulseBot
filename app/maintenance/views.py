@@ -9,21 +9,29 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..bot.ui import SEP, html_escape, humanize_hhmm, humanize_until
 from ..config import TZ, TZ_NAME
-from .policy import MAINT_SCOPE_ALL, maint_heading, minutes_to_hhmm, scope_line
+from .policy import MAINT_SCOPE_ALL, minutes_to_hhmm, scope_line
+
+MAINTENANCE_START_HEADING = "🛠 <b>Техработы начались</b>"
+MAINTENANCE_SCHEDULE_HEADING = "🗓 <b>Техработы запланированы</b>"
+MAINTENANCE_CANCEL_HEADING = "❌ <b>Техработы отменены</b>"
 
 
 def format_datetime_short(value: datetime) -> str:
     return value.astimezone(TZ).strftime("%d.%m.%Y %H:%M")
 
 
+def _maintenance_type_line(urgency: object) -> str:
+    label = "срочные" if str(urgency or "").lower() == "urgent" else "плановые"
+    return f"• Тип: <b>{label}</b>"
+
+
 def format_maintenance(scope: str, urgency: str, hours: int, minutes: int, author: str, *, label: str = "") -> str:
     now = datetime.now(TZ).strftime("%d.%m.%Y %H:%M")
-    urgency_label = "срочные" if urgency == "urgent" else "плановые"
     return (
-        f"{maint_heading(urgency, 'Работы начались')}\n"
+        f"{MAINTENANCE_START_HEADING}\n"
         f"{SEP}\n"
         f"{scope_line(scope, label)}\n"
-        f"• Тип: <b>{html_escape(urgency_label)}</b>\n"
+        f"{_maintenance_type_line(urgency)}\n"
         f"• Оценка простоя: <b>{html_escape(humanize_hhmm(hours, minutes))}</b>\n"
         f"• Ответственный: <b>{html_escape(author)}</b>\n"
         f"• Старт: <code>{html_escape(now)}</code> ({html_escape(TZ_NAME)})"
@@ -34,7 +42,7 @@ def format_scheduled_maintenance(
     scope: str, start_at: datetime, end_at: datetime, author: str, *, label: str = ""
 ) -> str:
     return (
-        f"{maint_heading('planned', 'Работы запланированы')}\n"
+        f"{MAINTENANCE_SCHEDULE_HEADING}\n"
         f"{SEP}\n"
         f"{scope_line(scope, label)}\n"
         f"• Начало: <code>{html_escape(format_datetime_short(start_at))}</code> ({html_escape(TZ_NAME)})\n"
@@ -110,22 +118,21 @@ def maintenance_menu_text(scheduled: dict[str, Any] | None = None) -> str:
 
 
 def maintenance_panel_text(maintenance: dict[str, Any]) -> str:
-    urgency_label = "срочные" if maintenance.get("urgency") == "urgent" else "плановые"
     hours, minutes = minutes_to_hhmm(int(maintenance.get("duration_min", 0) or 0))
     started_at = _parse_datetime(maintenance.get("started_at"))
     expected_end = _parse_datetime(maintenance.get("expected_end"))
     lines = [
-        maint_heading(maintenance.get("urgency"), "Работы сейчас активны"),
+        "🛠 <b>Техработы идут</b>",
         SEP,
         scope_line(str(maintenance.get("scope", MAINT_SCOPE_ALL)), str(maintenance.get("scope_label") or "")),
-        f"• Тип: <b>{html_escape(urgency_label)}</b>",
+        _maintenance_type_line(maintenance.get("urgency")),
         f"• Оценка простоя: <b>{html_escape(humanize_hhmm(hours, minutes))}</b>",
     ]
     if started_at:
         lines.append(f"• Старт: <code>{html_escape(format_datetime_short(started_at))}</code> ({html_escape(TZ_NAME)})")
     if expected_end:
         lines.append(
-            f"• Окончание: <code>{html_escape(format_datetime_short(expected_end))}</code> ({html_escape(TZ_NAME)})"
+            f"• Плановое окончание: <code>{html_escape(format_datetime_short(expected_end))}</code> ({html_escape(TZ_NAME)})"
         )
     lines.extend(["", "Выберите действие:"])
     return "\n".join(lines)
@@ -135,7 +142,7 @@ def scheduled_panel_text(scheduled: dict[str, Any]) -> str:
     start_at = _parse_datetime(scheduled.get("scheduled_start"))
     end_at = _parse_datetime(scheduled.get("scheduled_end"))
     lines = [
-        maint_heading("planned", "Работы запланированы"),
+        MAINTENANCE_SCHEDULE_HEADING,
         SEP,
         scope_line(str(scheduled.get("scope", MAINT_SCOPE_ALL)), str(scheduled.get("scope_label") or "")),
     ]
@@ -156,11 +163,12 @@ def maintenance_extend_notice(
     expected_end = _parse_datetime(maintenance.get("expected_end"))
     end_text = format_datetime_short(expected_end) if expected_end else "-"
     return (
-        f"{maint_heading(maintenance.get('urgency'), 'Срок работ продлён')}\n"
+        "⏳ <b>Техработы продлены</b>\n"
         f"{SEP}\n"
         f"{scope_line(str(maintenance.get('scope', MAINT_SCOPE_ALL)), str(maintenance.get('scope_label') or ''))}\n"
+        f"{_maintenance_type_line(maintenance.get('urgency'))}\n"
         f"• Новый ориентир простоя: <b>{html_escape(humanize_hhmm(hours, minutes))}</b>\n"
-        f"• Окончание: <code>{html_escape(end_text)}</code> ({html_escape(TZ_NAME)})\n"
+        f"• Плановое окончание: <code>{html_escape(end_text)}</code> ({html_escape(TZ_NAME)})\n"
         f"• Ответственный: <b>{html_escape(author)}</b>\n\n"
         "Спасибо за понимание 🙏"
     )
@@ -173,10 +181,11 @@ def maintenance_end_notice(
 ) -> str:
     ended_at = ended_at or datetime.now(TZ)
     return (
-        f"{maint_heading(maintenance.get('urgency'), 'Работы завершены')}\n"
+        "✅ <b>Техработы завершены</b>\n"
         f"{SEP}\n"
         f"{scope_line(str(maintenance.get('scope', MAINT_SCOPE_ALL)), str(maintenance.get('scope_label') or ''))}\n"
-        f"• Время: <code>{html_escape(format_datetime_short(ended_at))}</code> ({html_escape(TZ_NAME)})\n"
+        f"{_maintenance_type_line(maintenance.get('urgency'))}\n"
+        f"• Завершение: <code>{html_escape(format_datetime_short(ended_at))}</code> ({html_escape(TZ_NAME)})\n"
         f"• Ответственный: <b>{html_escape(author)}</b>\n\n"
         "Спасибо за терпение 🙌"
     )
@@ -191,9 +200,10 @@ def maintenance_scheduled_soon_notice(scheduled: dict[str, Any], remaining_min: 
     end_at = _parse_datetime(scheduled.get("scheduled_end"))
     author = scheduled.get("author_name") if scheduled.get("author_signature_version") == 1 else "Техническая поддержка"
     return (
-        f"{maint_heading('planned', f'Начнутся через {humanize_until(remaining_min)}')}\n"
+        "🗓 <b>Скоро начнутся техработы</b>\n"
         f"{SEP}\n"
         f"{scope_line(str(scheduled.get('scope', MAINT_SCOPE_ALL)), str(scheduled.get('scope_label') or ''))}\n"
+        f"• До начала: <b>{html_escape(humanize_until(remaining_min))}</b>\n"
         f"• Начало: <code>{html_escape(format_datetime_short(start_at) if start_at else '-')}</code> ({html_escape(TZ_NAME)})\n"
         f"• Окончание: <code>{html_escape(format_datetime_short(end_at) if end_at else '-')}</code> ({html_escape(TZ_NAME)})\n"
         f"• Ответственный: <b>{html_escape(str(author))}</b>"
@@ -203,7 +213,7 @@ def maintenance_scheduled_soon_notice(scheduled: dict[str, Any], remaining_min: 
 def maintenance_scheduled_cancel_notice(scheduled: dict[str, Any]) -> str:
     start_at = _parse_datetime(scheduled.get("scheduled_start"))
     return (
-        f"{maint_heading('planned', 'Запланированные работы отменены')}\n"
+        f"{MAINTENANCE_CANCEL_HEADING}\n"
         f"{SEP}\n"
         f"{scope_line(str(scheduled.get('scope', MAINT_SCOPE_ALL)), str(scheduled.get('scope_label') or ''))}\n"
         f"• Планировались на: <code>{html_escape(format_datetime_short(start_at) if start_at else '-')}</code> ({html_escape(TZ_NAME)})\n\n"
@@ -215,9 +225,10 @@ def maintenance_scheduled_start_notice(scheduled: dict[str, Any]) -> str:
     end_at = _parse_datetime(scheduled.get("scheduled_end"))
     author = scheduled.get("author_name") if scheduled.get("author_signature_version") == 1 else "Техническая поддержка"
     return (
-        f"{maint_heading('planned', 'Работы начались')}\n"
+        f"{MAINTENANCE_START_HEADING}\n"
         f"{SEP}\n"
         f"{scope_line(str(scheduled.get('scope', MAINT_SCOPE_ALL)), str(scheduled.get('scope_label') or ''))}\n"
+        f"{_maintenance_type_line('planned')}\n"
         f"• Плановое окончание: <code>{html_escape(format_datetime_short(end_at) if end_at else '-')}</code> ({html_escape(TZ_NAME)})\n"
         f"• Ответственный: <b>{html_escape(str(author))}</b>"
     )

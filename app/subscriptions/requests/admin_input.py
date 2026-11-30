@@ -12,7 +12,9 @@ from ...messaging.message_cleanup import record_navigation_result
 from ...storage import authorized_users_snapshot, get_user_meta_copy
 from ...users.staff import is_billing_exempt_meta
 from ..connections import has_connection
+from ..policy import PLAN_MONTHS
 from . import state
+from .access_settings import ACCESS_SETTING_PARSERS
 from .eligibility import is_eligible_paid_subscriber, is_paid_subscriber, parse_id_list
 
 
@@ -23,6 +25,29 @@ def _confirmation_markup() -> InlineKeyboardMarkup:
             [InlineKeyboardButton("❌ Отмена", callback_data="product:cancel")],
         ]
     )
+
+
+async def handle_access_setting_input(
+    update: Update, message: Any, data: dict[str, Any], action: str, text: str
+) -> int:
+    value = ACCESS_SETTING_PARSERS[action](text)
+    if value is None and text != "0":
+        await message.reply_text("Введите целое число в указанном диапазоне или 0 для сброса.")
+        return state.PRODUCT_INPUT
+    if action == "personal_price_rub":
+        label = "Персональная цена подписки"
+        display = "стандартная цена" if value is None else f"{value} ₽ / {PLAN_MONTHS} месяца"
+    else:
+        label = "Лимит тикетов в месяц"
+        display = "без ограничений" if value is None else str(value)
+    data[state.CTX_PENDING] = {"kind": action, "target_uid": data.get(state.CTX_TARGET_UID), "value": value}
+    result = await message.reply_text(
+        f"<b>{label}</b>\n\nНовое значение: <b>{display}</b>\n\nПодтвердите изменение.",
+        parse_mode=ParseMode.HTML,
+        reply_markup=_confirmation_markup(),
+    )
+    await record_navigation_result(update, result)
+    return state.PRODUCT_CONFIRM
 
 
 async def handle_mass_reminder_input(update: Update, message: Any, data: dict[str, Any], text: str) -> int:
@@ -150,6 +175,7 @@ async def handle_user_date_input(
 
 
 __all__ = [
+    "handle_access_setting_input",
     "handle_mass_date_input",
     "handle_mass_reminder_input",
     "handle_user_date_input",

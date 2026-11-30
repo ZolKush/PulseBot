@@ -14,8 +14,8 @@ from ...bot.menu import show_main_menu
 from ...bot.ui import breadcrumbs, html_escape, ui_error_text
 from ...messaging.message_cleanup import record_navigation_result
 from ..states import ADMIN_ALL_MENU, ADMIN_PICK, ADMIN_USER_MENU
-from ..views import format_user_card, user_card_kb, users_all_kb, users_list_kb, users_list_title
-from .navigation import conversation_data, get_users_filter, set_users_filter
+from ..views import user_card_kb, users_all_kb, users_list_kb, users_list_title
+from .navigation import conversation_data, get_users_filter, render_user_card, set_users_filter
 
 
 @require_admin
@@ -99,7 +99,7 @@ async def users_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
             return ADMIN_PICK
         conversation_data(context)["selected_uid"] = user_id
         await query.edit_message_text(
-            format_user_card(meta),
+            await render_user_card(meta),
             parse_mode=ParseMode.HTML,
             reply_markup=user_card_kb(user_id),
         )

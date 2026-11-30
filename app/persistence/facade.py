@@ -18,7 +18,7 @@ from .aggregate_mapping import (
     user_data_from_uow,
 )
 from .aggregates import ImportantData, UpdateAborted, UserData
-from .captcha import CaptchaStore
+from .captcha import CaptchaStatus, CaptchaStore
 from .errors import PersistenceError
 from .normalization import normalize_outbox
 from .sqlite_backend import SQLiteBackend
@@ -71,6 +71,10 @@ class StorageFacade:
         if self._captcha is None:
             raise StorageNotInitializedError("CAPTCHA storage is inactive")
         return self._captcha
+
+    async def captcha_status(self, user_id: int) -> CaptchaStatus:
+        backend = self._require_backend()
+        return await CaptchaStore(lambda: backend.connect(read_only=True)).status(user_id)
 
     def is_initialized(self) -> bool:
         return self._backend is not None

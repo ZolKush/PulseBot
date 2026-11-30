@@ -21,6 +21,7 @@ from ...users.staff import (
     is_owner_meta,
     staff_public_signature,
 )
+from ..policy import PLAN_MONTHS
 from . import state
 from .operations import cancel_active_requests
 from .views import real_user_name, service_tier_label, user_nickname
@@ -63,12 +64,28 @@ async def product_manage_user_cb(
         rows.append(
             [
                 InlineKeyboardButton(
+                    "🏷 Персональная цена",
+                    callback_data=f"product:input:personal_price_rub:{user_id}",
+                )
+            ]
+        )
+        rows.append(
+            [
+                InlineKeyboardButton(
                     "💰 Подтвердить оплату вручную",
                     callback_data=f"product:input:manualpay:{user_id}",
                 )
             ]
         )
         if not is_admin_meta(target):
+            rows.append(
+                [
+                    InlineKeyboardButton(
+                        "🎫 Лимит тикетов в месяц",
+                        callback_data=f"product:input:monthly_ticket_limit:{user_id}",
+                    )
+                ]
+            )
             rows.append(
                 [
                     InlineKeyboardButton(
@@ -114,6 +131,14 @@ async def product_manage_user_cb(
         f"• Оплата: <b>{payment}</b>\n"
         f"• Доступ до: <code>{html_escape(end_text)}</code>"
     )
+    if not billing_exempt:
+        price = target.get("personal_price_rub")
+        price_label = "стандартная" if price is None else f"{price} ₽ / {PLAN_MONTHS} месяца"
+        text += f"\n• Персональная цена: <b>{price_label}</b>"
+    if not is_admin_meta(target):
+        limit = target.get("monthly_ticket_limit")
+        limit_label = "без ограничений" if limit is None else str(limit)
+        text += f"\n• Лимит тикетов в месяц: <b>{limit_label}</b>"
     await query.edit_message_text(
         text,
         parse_mode=ParseMode.HTML,

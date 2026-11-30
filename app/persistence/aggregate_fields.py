@@ -29,11 +29,13 @@ ACCESS_FIELDS = frozenset(
         "blocked_reason",
         "logged_out_at",
         "review_messages",
+        "monthly_ticket_limit",
     }
 )
 SUBSCRIPTION_FIELDS = frozenset(
     {
         "service_tier",
+        "personal_price_rub",
         "is_paid",
         "connection_url",
         "subscription_updated_at",

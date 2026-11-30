@@ -25,6 +25,8 @@ from .normalization import (
 )
 from .unit_of_work import JsonUnitOfWork
 
+_ZABBIX_ALERTS_KEY = "maintbot:zabbix_problem_alerts:v1"
+
 
 def user_data_from_uow(uow: JsonUnitOfWork) -> UserData:
     profiles = uow.profiles.export()
@@ -78,12 +80,14 @@ def important_data_from_uow(uow: JsonUnitOfWork) -> ImportantData:
     if orphan_messages:
         raise SchemaError(f"orphan ticket message groups: {orphan_messages}")
     maintenance = uow.maintenance.export()
+    zabbix_alerts = uow.node_status_cache.get(_ZABBIX_ALERTS_KEY)
     return ImportantData(
         tickets_seq=tickets_store["next_id"],
         tickets=tickets,
         maintenance=copy.deepcopy(_object(maintenance.get("active"), "maintenance.state.active")),
         scheduled_maintenance=copy.deepcopy(_object(maintenance.get("scheduled"), "maintenance.state.scheduled")),
         outbox=_outbox_for_origin(uow.outbox.export(), "important"),
+        zabbix_alerts={} if zabbix_alerts is None else _object(zabbix_alerts, _ZABBIX_ALERTS_KEY),
     )
 
 
@@ -161,6 +165,10 @@ def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
         }
     )
     _replace_outbox_origin(uow, "important", aggregate.outbox)
+    if aggregate.zabbix_alerts:
+        uow.node_status_cache.put(_ZABBIX_ALERTS_KEY, _object(aggregate.zabbix_alerts, _ZABBIX_ALERTS_KEY))
+    else:
+        uow.node_status_cache.remove(_ZABBIX_ALERTS_KEY)
 
 
 def _outbox_for_origin(raw: dict[str, Any], origin: str) -> dict[str, dict[str, Any]]:

@@ -90,6 +90,7 @@ get_ticket_copy = _FACADE.ticket
 get_all_tickets_snapshot = _FACADE.all_tickets
 get_user_open_tickets = _FACADE.user_open_tickets
 get_admin_name_by_id = _FACADE.admin_name
+get_captcha_status = _FACADE.captcha_status
 outbox_snapshot = _FACADE.outbox
 get_outbox_event = _FACADE.outbox_event
 mutate_user_meta = _FACADE.mutate_user_meta
@@ -167,6 +168,7 @@ __all__ = [
     "get_active_maintenance",
     "get_admin_name_by_id",
     "get_all_tickets_snapshot",
+    "get_captcha_status",
     "get_owner_meta_copy",
     "get_scheduled_maintenance",
     "get_ticket_copy",

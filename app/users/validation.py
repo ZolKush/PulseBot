@@ -1,8 +1,10 @@
-"""Validation rules for user-owned profile fields."""
+"""Validation rules for user profile and access fields."""
 
 from __future__ import annotations
 
 import re
+
+MAX_MONTHLY_TICKET_LIMIT = 2_147_483_647
 
 _LOCAL_ATOM = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
 _LOCAL_RE = re.compile(rf"^{_LOCAL_ATOM}(?:\.{_LOCAL_ATOM})*$")
@@ -33,4 +35,13 @@ def normalize_email(value: object) -> str | None:
     return f"{local}@{ascii_domain}"
 
 
-__all__ = ["normalize_email"]
+def parse_monthly_ticket_limit(value: object) -> int | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if len(text) > len(str(MAX_MONTHLY_TICKET_LIMIT)) or not text.isascii() or not text.isdigit():
+            return None
+        value = int(text)
+    return value if type(value) is int and 1 <= value <= MAX_MONTHLY_TICKET_LIMIT else None
+
+
+__all__ = ["MAX_MONTHLY_TICKET_LIMIT", "normalize_email", "parse_monthly_ticket_limit"]

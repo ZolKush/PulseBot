@@ -15,10 +15,16 @@ from ..bot.menu import show_main_menu
 from ..bot.ui import ui_error_text, ui_ok_text, ui_warn_text
 from ..config import TZ, logger
 from ..messaging.message_cleanup import record_navigation_result
-from ..storage import ImportantData, get_user_open_tickets, product_settings_snapshot
+from ..storage import (
+    ImportantData,
+    get_all_tickets_snapshot,
+    get_user_meta_copy,
+    get_user_open_tickets,
+    product_settings_snapshot,
+)
 from .dashboard_handlers import _show_ticket_dashboard
 from .notifications import _queue_admin_full_notifications, _queue_user_notification, queue_ticket_attachments
-from .operations import TicketFlowError, create_ticket
+from .operations import TicketFlowError, TicketQuotaReached, create_ticket, monthly_ticket_reset_at
 from .routes import (
     MAX_TICKET_SUBJECT_LEN,
     MAX_TICKET_TEXT_LEN,
@@ -36,6 +42,10 @@ from .views import (
     ticket_urgency_kb,
 )
 from .workflow import _clear_ticket_ctx, _extract_message_payload, ticket_context_data
+
+
+def _quota_warning(reset_at: datetime) -> str:
+    return ui_warn_text(f"Месячный лимит тикетов исчерпан. Новый тикет можно создать с {reset_at:%d.%m.%Y}.")
 
 
 @require_auth
@@ -83,9 +93,18 @@ async def ticket_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
 
     _clear_ticket_ctx(context)
     message = update.effective_message
-    prompt = "<b>Тикет > Тема</b>\n\nВведите тему тикета (кратко).\nДля отмены: /cancel" + render_support_contact(
-        product_settings_snapshot()
+    limit = (get_user_meta_copy(uid) or {}).get("monthly_ticket_limit")
+    reset_at = (
+        monthly_ticket_reset_at(get_all_tickets_snapshot(), user_id=uid, limit=limit, now=datetime.now(TZ))
+        if limit is not None
+        else None
     )
+    prompt = (
+        _quota_warning(reset_at)
+        if reset_at is not None
+        else "<b>Тикет > Тема</b>\n\nВведите тему тикета (кратко).\nДля отмены: /cancel"
+    )
+    prompt += render_support_contact(product_settings_snapshot())
     if query and message:
         await query.answer()
         result = await query.edit_message_text(
@@ -102,7 +121,7 @@ async def ticket_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> in
     else:
         return ConversationHandler.END
     await record_navigation_result(update, result)
-    return TICKET_SUBJECT
+    return ConversationHandler.END if reset_at is not None else TICKET_SUBJECT
 
 
 @require_auth
@@ -294,6 +313,14 @@ async def ticket_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 attachment=attachment,
                 outbox_builder=queue_created,
             )
+        except TicketQuotaReached as error:
+            _clear_ticket_ctx(context)
+            await query.edit_message_text(
+                _quota_warning(error.reset_at) + render_support_contact(product_settings_snapshot()),
+                parse_mode=ParseMode.HTML,
+                reply_markup=ticket_input_kb(),
+            )
+            return ConversationHandler.END
         except TicketFlowError as error:
             _clear_ticket_ctx(context)
             warning = (

@@ -20,7 +20,9 @@ from ...users.staff import is_admin_meta, is_owner_meta
 from ..connections import is_valid_connection_url
 from ..policy import MAX_CUSTOM_TRIAL_DURATION_HOURS, MIN_CUSTOM_TRIAL_DURATION_HOURS
 from . import state
+from .access_settings import ACCESS_SETTING_PARSERS
 from .admin_input import (
+    handle_access_setting_input,
     handle_mass_date_input,
     handle_mass_reminder_input,
     handle_user_date_input,
@@ -262,6 +264,12 @@ async def product_text_input(
         return await handle_mass_date_input(update, message, data, text)
     if action in {"user_end", "manualpay"}:
         return await handle_user_date_input(update, message, data, action, text)
+    if action in ACCESS_SETTING_PARSERS:
+        if not is_owner_meta(actor):
+            state.clear_request_context(context)
+            await message.reply_text("Доступно только руководителю сервиса.")
+            return ConversationHandler.END
+        return await handle_access_setting_input(update, message, data, action, text)
 
     state.clear_request_context(context)
     await message.reply_text("Сценарий ввода устарел. Начните действие заново.")

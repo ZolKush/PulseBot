@@ -5,13 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..subscriptions.policy import parse_price
 from ..users.staff import (
     STAFF_DISPLAY_TITLE,
     normalize_staff_alias,
     normalize_staff_display_mode,
     normalize_staff_title,
 )
-from ..users.validation import normalize_email
+from ..users.validation import normalize_email, parse_monthly_ticket_limit
 from .normalization import (
     ACCESS_STATES,
     ADMIN_LEVELS,
@@ -80,6 +81,7 @@ class UserData:
         for key in ("access_reviewed_by_id", "blocked_by_id"):
             meta[key] = optional_int(meta.get(key))
         meta["review_messages"] = normalize_review_messages(meta.get("review_messages"))
+        meta["monthly_ticket_limit"] = parse_monthly_ticket_limit(meta.get("monthly_ticket_limit"))
 
         is_admin = role == "admin"
         admin_level = str(meta.get("admin_level") or "admin") if is_admin else "none"
@@ -97,6 +99,7 @@ class UserData:
         if tier not in SERVICE_TIERS:
             tier = "basic"
         meta["service_tier"] = tier
+        meta["personal_price_rub"] = parse_price(meta.get("personal_price_rub"))
         meta["is_paid"] = normalize_bool(meta.get("is_paid", False), {"1", "true", "yes", "y", "on", "paid"})
         if tier != "subscriber":
             meta["is_paid"] = False
@@ -179,6 +182,7 @@ class ImportantData:
     maintenance: dict[str, Any] = field(default_factory=dict)
     scheduled_maintenance: dict[str, Any] = field(default_factory=dict)
     outbox: dict[str, dict[str, Any]] = field(default_factory=dict)
+    zabbix_alerts: dict[str, Any] = field(default_factory=dict)
 
     def normalize(self) -> None:
         self.tickets_seq = max(0, int(self.tickets_seq or 0))
@@ -186,6 +190,7 @@ class ImportantData:
         self.maintenance = copy_mapping(self.maintenance)
         self.scheduled_maintenance = copy_mapping(self.scheduled_maintenance)
         self.outbox = normalize_outbox(self.outbox)
+        self.zabbix_alerts = copy_mapping(self.zabbix_alerts)
 
 
 def copy_mapping(value: Any) -> dict[str, Any]:

@@ -20,6 +20,7 @@ from ..config import (
 )
 from ..maintenance.jobs import maint_restart_notify, maint_schedule_tick
 from ..messaging.outbox import process_outbox_job
+from ..monitoring.jobs import zabbix_problem_alerts_job
 from ..storage import captcha_cleanup
 from ..subscriptions.requests.lifecycle import subscription_lifecycle_job
 from ..tickets.jobs import release_orphaned_tickets
@@ -75,6 +76,12 @@ def _register_repeating_jobs(
         interval=60,
         first=5,
         name="subscription_lifecycle",
+    )
+    job_queue.run_repeating(
+        zabbix_problem_alerts_job,
+        interval=60,
+        first=15,
+        name="zabbix_problem_alerts",
     )
     if CAPTCHA_ENABLED:
         job_queue.run_repeating(cleanup_captcha_sessions, interval=300, first=5, name="captcha_cleanup")

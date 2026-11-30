@@ -28,6 +28,7 @@ from .policy import (
     server_items,
 )
 from .views import (
+    MAINTENANCE_CANCEL_HEADING,
     maintenance_active_reminder_text,
     maintenance_scheduled_soon_notice,
     maintenance_scheduled_start_notice,
@@ -100,7 +101,7 @@ async def maint_schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 kind="maintenance_schedule_expired",
                 recipient_ids=recipients,
                 payload=message_payload(
-                    "⚠️ <b>Запланированные техработы отменены</b>\n"
+                    f"{MAINTENANCE_CANCEL_HEADING}\n"
                     "Окно работ прошло, пока они не были запущены "
                     "(бот был недоступен или шли другие работы).",
                     reply_markup=[[{"text": "🏠 Меню", "callback_data": "menu:home"}]],
@@ -127,7 +128,7 @@ async def maint_schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
                 kind="maintenance_schedule_invalid",
                 recipient_ids=recipients,
                 payload=message_payload(
-                    "⚠️ <b>Запланированные техработы отменены</b>\n"
+                    f"{MAINTENANCE_CANCEL_HEADING}\n"
                     "Сервер удалён или его конфигурация изменилась. Администратору необходимо создать план заново."
                 ),
             )

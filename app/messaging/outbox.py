@@ -9,7 +9,9 @@ from typing import Any
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from ..config import logger
+from ..constants import OUTBOX_KIND_SERVER_PROBLEM
 from ..storage import get_outbox_event, get_user_meta_copy, mutate_outbox_event, outbox_snapshot
+from ..users.staff import is_admin_meta
 from .outbox_redrive import redrive_outbox_dead_letters as _redrive_outbox_dead_letters
 from .outbox_state import (
     ACTIVE_RECIPIENT_STATUSES,
@@ -109,11 +111,18 @@ async def process_outbox(bot) -> int:
                     processed += 1
                     continue
                 meta = get_user_meta_copy(uid)
-                if (
+                suppression = ""
+                if event.get("kind") == OUTBOX_KIND_SERVER_PROBLEM and not (
+                    meta and is_admin_meta(meta) and meta.get("access_state") == "approved"
+                ):
+                    suppression = "delivery suppressed: recipient is no longer an approved admin"
+                elif (
                     isinstance(meta, dict)
                     and meta.get("access_state") == "blocked"
                     and not bool(event.get("allow_blocked_delivery", False))
                 ):
+                    suppression = "delivery suppressed: recipient is blocked"
+                if suppression:
                     updated_event = await mutate_outbox_event(
                         source,
                         event_id,
@@ -121,7 +130,7 @@ async def process_outbox(bot) -> int:
                             uid,
                             status="terminal",
                             attempts=max(0, int(raw_state.get("attempts", 0) or 0)),
-                            error="delivery suppressed: recipient is blocked",
+                            error=suppression,
                         ),
                     )
                     await _finalize_if_done(source, event_id, updated_event)

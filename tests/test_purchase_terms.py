@@ -17,6 +17,7 @@ from app.subscriptions.requests.confirmation import product_confirm_cb
 from app.subscriptions.requests.customer import purchase_create_cb, purchase_show_cb
 from app.subscriptions.requests.flow_cleanup import product_cancel
 from app.subscriptions.requests.input_processing import product_text_input
+from app.subscriptions.requests.lifecycle import automatic_reminder_text
 from app.subscriptions.requests.operations import create_request
 from app.subscriptions.requests.payment_reports import payment_reported_cb, renewal_reported_cb
 from app.subscriptions.requests.reminders import manual_reminder_text
@@ -87,22 +88,26 @@ def test_calendar_months_and_explicit_deadline(frozen_now: datetime) -> None:
 
 
 @pytest.mark.asyncio
-async def test_purchase_terms_survive_payment_but_next_period_uses_current_standard_price(
+@pytest.mark.parametrize("personal_price", [None, 625])
+async def test_purchase_terms_survive_payment_but_next_period_uses_effective_price(
     isolated_storage: None,
     frozen_now: datetime,
     monkeypatch: pytest.MonkeyPatch,
+    personal_price: int | None,
 ) -> None:
     def seed(cfg: storage.UserData) -> None:
         initial = _config(frozen_now)
         cfg.authorized_users = initial.authorized_users
+        cfg.authorized_users["42"]["personal_price_rub"] = personal_price
         cfg.product_settings = initial.product_settings
 
     await storage.update_user_data(seed)
     customer, customer_context = _callback_update(42, "subscription:buy")
     await purchase_show_cb(customer, customer_context)
-    assert "600 ₽" in customer.callback_query.edit_message_text.call_args.args[0]
+    assert f"{personal_price or 600} ₽" in customer.callback_query.edit_message_text.call_args.args[0]
     await purchase_create_cb(customer, customer_context)
     request_id = next(iter(storage.service_requests_snapshot()))
+    assert storage.service_requests_snapshot()[request_id]["amount_rub"] == (personal_price or 600)
     notification = next(event for _, event in storage.outbox_snapshot() if event["kind"] == "purchase_request")
     assert any(
         button["callback_data"] == f"product:input:terms:{request_id}"
@@ -143,11 +148,15 @@ async def test_purchase_terms_survive_payment_but_next_period_uses_current_stand
     await storage.update_user_data(lambda cfg: cfg.product_settings.update(standard_price_rub=750))
     monkeypatch.setattr(state, "now", lambda: state.parse_datetime(request["target_end_at"]) - timedelta(days=1))
     reminder = manual_reminder_text(current, storage.product_settings_snapshot(), _admin(2))
-    assert "750 ₽" in reminder and "125 ₽" not in reminder
+    automatic = automatic_reminder_text(current, storage.product_settings_snapshot(), "1d")
+    assert f"{personal_price or 750} ₽" in reminder and "125 ₽" not in reminder
+    assert f"{personal_price or 750} ₽" in automatic and "125 ₽" not in automatic
     assert "3 мес." in reminder
+    if personal_price:
+        await storage.update_user_data(lambda cfg: cfg.authorized_users["42"].update(personal_price_rub=675))
     await renewal_reported_cb(customer, customer_context)
     renewal = next(item for item in storage.service_requests_snapshot().values() if item["kind"] == "renewal")
-    assert renewal["amount_rub"] == 750
+    assert renewal["amount_rub"] == (675 if personal_price else 750)
     assert renewal["period_months"] == 3
     assert not renewal.get("custom_terms")
 
@@ -238,12 +247,15 @@ def test_prices_without_placeholders_and_long_templates_are_bounded(frozen_now: 
     assert utf16_length(expanded) <= 3500
 
 
-def test_standard_price_change_does_not_reprice_existing_request(frozen_now: datetime) -> None:
+@pytest.mark.parametrize("personal_price", [None, 625])
+def test_price_change_does_not_reprice_existing_request(frozen_now: datetime, personal_price: int | None) -> None:
     cfg = _config(frozen_now)
+    cfg.authorized_users["42"]["personal_price_rub"] = personal_price
     request = _request(cfg, frozen_now)
     cfg.product_settings["standard_price_rub"] = 750
+    cfg.authorized_users["42"]["personal_price_rub"] = 675
     assert send_requisites(cfg, request_id=request["id"], actor=cfg.authorized_users["2"])[0] == "sent"
-    assert "600 ₽" in next(iter(cfg.outbox.values()))["payload"]["text"]
+    assert f"{personal_price or 600} ₽" in next(iter(cfg.outbox.values()))["payload"]["text"]
     assert f"product:input:terms:{request['id']}" not in _callback_names(
         request_markup(cfg.service_requests[str(request["id"])], cfg.authorized_users["2"])
     )

@@ -6,7 +6,7 @@ import pytest
 
 from app import storage
 from app.config import TZ
-from app.maintenance import calendar, jobs, operations, policy, records
+from app.maintenance import calendar, jobs, operations, policy, records, views
 from app.messaging.outbox import message_payload, process_outbox
 from app.monitoring.zabbix import ZabbixError
 from app.persistence.sqlite_backend import SQLiteBackend
@@ -34,6 +34,37 @@ def test_unknown_maintenance_scope_never_expands_to_all_servers():
     assert policy.scope_label("removed") != policy.scope_label("all")
 
 
+@pytest.mark.parametrize(("urgency", "label"), [("urgent", "срочные"), ("planned", "плановые")])
+def test_maintenance_notices_lead_with_stage_and_keep_type(urgency, label):
+    now = datetime(2026, 11, 30, 12, tzinfo=TZ)
+    active = dict(records.build_maintenance_record("z42", urgency, 1, 0, 1, "A & B", label="<Сервер>"))
+    active["expected_end"] = (now + timedelta(hours=1)).isoformat()
+    notices = (
+        (views.format_maintenance("z42", urgency, 1, 0, "A & B", label="<Сервер>"), "🛠 <b>Техработы начались</b>"),
+        (views.maintenance_extend_notice(active, 1, 0, "A & B"), "⏳ <b>Техработы продлены</b>"),
+        (views.maintenance_end_notice(active, "A & B", ended_at=now), "✅ <b>Техработы завершены</b>"),
+    )
+    for notice, title in notices:
+        assert notice.splitlines()[0] == title
+        assert f"• Тип: <b>{label}</b>" in notice
+        assert "&lt;Сервер&gt;" in notice
+        assert "A &amp; B" in notice
+    assert "Плановое окончание: <code>30.11.2026 13:00</code>" in notices[1][0]
+    assert "Завершение: <code>30.11.2026 12:00</code>" in notices[2][0]
+
+
+def test_scheduled_maintenance_notices_distinguish_warning_start_and_cancellation():
+    start = datetime(2026, 11, 30, 12, tzinfo=TZ)
+    end = start + timedelta(hours=1)
+    scheduled = dict(records.build_scheduled_maintenance_record("all", start, end, 1, "Engineer"))
+    soon = views.maintenance_scheduled_soon_notice(scheduled, 30)
+
+    assert soon.splitlines()[0] == "🗓 <b>Скоро начнутся техработы</b>"
+    assert "До начала: <b>30 минут</b>" in soon
+    assert views.maintenance_scheduled_start_notice(scheduled).splitlines()[0] == "🛠 <b>Техработы начались</b>"
+    assert views.maintenance_scheduled_cancel_notice(scheduled).splitlines()[0] == "❌ <b>Техработы отменены</b>"
+
+
 @pytest.mark.asyncio
 async def test_schedule_for_removed_server_is_not_activated(isolated_storage, monkeypatch):
     now = datetime.now(TZ)
@@ -48,7 +79,8 @@ async def test_schedule_for_removed_server_is_not_activated(isolated_storage, mo
     await jobs.maint_schedule_tick(SimpleNamespace())
     assert storage.get_active_maintenance() is None
     assert storage.get_scheduled_maintenance() is None
-    assert any(event["kind"] == "maintenance_schedule_invalid" for _, event in storage.outbox_snapshot())
+    [event] = [event for _, event in storage.outbox_snapshot() if event["kind"] == "maintenance_schedule_invalid"]
+    assert event["payload"]["text"].splitlines()[0] == "❌ <b>Техработы отменены</b>"
 
 
 @pytest.mark.asyncio
@@ -178,6 +210,8 @@ async def test_ending_maintenance_cancels_pending_overdue_notice(isolated_storag
 
     assert storage.get_active_maintenance() is None
     assert not _reminder_events(maintenance_id)
+    [ended] = [event for _, event in storage.outbox_snapshot() if event["kind"] == "maintenance_ended"]
+    assert ended["payload"]["text"].splitlines()[0] == "✅ <b>Техработы завершены</b>"
 
 
 @pytest.mark.asyncio

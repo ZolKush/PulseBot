@@ -9,9 +9,12 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing
-from typing import TypeVar
+from typing import Literal, TypeVar
+
+from .errors import PersistenceError
 
 T = TypeVar("T")
+CaptchaStatus = Literal["verified", "exempt", "unverified"]
 SESSION_SECONDS = 600
 CLAIM_SECONDS = 45
 MAX_ATTEMPTS = 5
@@ -81,6 +84,21 @@ class CaptchaStore:
             return db.execute("SELECT 1 FROM captcha_passes WHERE user_id=?", (user_id,)).fetchone() is not None
 
         return await self._run(read, write=False)
+
+    async def status(self, user_id: int) -> CaptchaStatus:
+        def read(db: sqlite3.Connection, _now: int) -> CaptchaStatus:
+            table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='captcha_passes'").fetchone()
+            if table is None:
+                return "unverified"
+            row = db.execute("SELECT verified_at FROM captcha_passes WHERE user_id=?", (user_id,)).fetchone()
+            if row is None:
+                return "unverified"
+            return "verified" if row[0] is not None else "exempt"
+
+        try:
+            return await self._run(read, write=False)
+        except sqlite3.Error as error:
+            raise PersistenceError("Could not read CAPTCHA status") from error
 
     async def session(self, user_id: int) -> str:
         def issue(db: sqlite3.Connection, now: int) -> str:

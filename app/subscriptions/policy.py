@@ -28,6 +28,11 @@ def standard_price(settings: Mapping[str, Any]) -> int:
     return parse_price(settings.get("standard_price_rub")) or PLAN_TOTAL_RUB
 
 
+def subscription_price(settings: Mapping[str, Any], user: Mapping[str, Any]) -> int:
+    """Return this account's price for a standard subscription period."""
+    return parse_price(user.get("personal_price_rub")) or standard_price(settings)
+
+
 __all__ = [
     "DEFAULT_TRIAL_DURATION_HOURS",
     "MAX_CUSTOM_TRIAL_DURATION_HOURS",
@@ -38,4 +43,5 @@ __all__ = [
     "PLAN_TOTAL_RUB",
     "parse_price",
     "standard_price",
+    "subscription_price",
 ]

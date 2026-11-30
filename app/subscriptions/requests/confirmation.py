@@ -19,6 +19,7 @@ from ...users.staff import (
 )
 from ..connections import has_connection
 from . import state
+from .access_settings import ACCESS_SETTING_PARSERS, change_access_setting
 from .eligibility import is_paid_subscriber
 from .operations import create_request, finalize_payment
 from .reminders import queue_manual_reminders
@@ -57,6 +58,32 @@ async def product_confirm_cb(
 
     if kind == "request_terms":
         return await confirm_terms(update, context, actor, pending)
+
+    if kind in ACCESS_SETTING_PARSERS:
+        target_user_id = pending.get("target_uid")
+        if not isinstance(target_user_id, int) or isinstance(target_user_id, bool) or "value" not in pending:
+            state.clear_request_context(context)
+            await query.edit_message_text("Подтверждение устарело. Начните действие заново.")
+            return ConversationHandler.END
+        outcome = await update_user_data(
+            lambda config: change_access_setting(
+                config,
+                actor_id=int(actor.get("user_id") or 0),
+                user_id=target_user_id,
+                setting=kind,
+                value=pending["value"],
+            )
+        )
+        state.clear_request_context(context)
+        messages = {
+            "updated": "✅ Настройка сохранена.",
+            "unchanged": "Это значение уже сохранено.",
+            "forbidden": "Доступно только руководителю сервиса.",
+            "target_unavailable": "Эта настройка больше недоступна для пользователя.",
+            "invalid": "Некорректное значение. Начните действие заново.",
+        }
+        await query.edit_message_text(messages[outcome], reply_markup=_back_to_user_markup(target_user_id))
+        return ConversationHandler.END
 
     if kind == "user_end":
         if not is_lead_or_owner_meta(actor) or target is None:
