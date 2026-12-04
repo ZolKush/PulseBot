@@ -13,6 +13,8 @@ import pytest
 from app.persistence.errors import CommittedTransactionError, SchemaError, StorageConflictError
 from app.persistence.layout import STORE_SPECS, default_store_data
 from app.persistence.sqlite_backend import SQLiteBackend
+from app.persistence.sqlite_records import read_store, write_store
+from app.persistence.sqlite_schema import create_schema
 
 
 def test_construction_and_missing_inspection_create_no_files(tmp_path: Path) -> None:
@@ -92,6 +94,22 @@ def test_multi_entity_unit_of_work_is_one_revision_and_uses_relational_rows(tmp_
         assert connection.execute("SELECT COUNT(*) FROM ticket_messages").fetchone() == (2,)
         assert connection.execute("SELECT COUNT(*) FROM outbox_recipients").fetchone() == (2,)
         assert '"recipients":{}' in connection.execute("SELECT payload FROM outbox_events").fetchone()[0]
+
+
+@pytest.mark.parametrize("store", ["audit.events", "support.ticket_messages"])
+def test_history_writes_touch_only_changed_positions(store: str) -> None:
+    def history(*texts: str):
+        messages = [{"text": text} for text in texts]
+        return messages if store == "audit.events" else {"1": messages, "empty": []}
+
+    with contextlib.closing(sqlite3.connect(":memory:")) as connection:
+        create_schema(connection)
+        write_store(connection, store, history("a", "b"))
+        for expected, changed in [(history("a", "b", "c"), 1), (history("a", "B"), 2), (history(), 2)]:
+            before = connection.total_changes
+            write_store(connection, store, expected)
+            assert connection.total_changes - before == changed
+            assert read_store(connection, store, None) == expected
 
 
 def test_noop_rollback_and_stale_revision(tmp_path: Path) -> None:
@@ -191,6 +209,15 @@ def test_inspection_is_read_only_and_rejects_unknown_schema(tmp_path: Path) -> N
         connection.execute("UPDATE storage_metadata SET schema_version=99")
     with pytest.raises(SchemaError, match="unsupported"):
         backend.snapshot()
+
+
+def test_snapshot_rejects_unpaired_surrogate_in_stored_json(tmp_path: Path) -> None:
+    backend = SQLiteBackend(tmp_path)
+    backend.bootstrap()
+    with sqlite3.connect(backend.database_path) as connection:
+        connection.execute("INSERT INTO user_profiles (record_key, payload) VALUES (?, ?)", ("1", r'{"name":"\ud800"}'))
+    with pytest.raises(UnicodeError):
+        backend.inspect()
 
 
 def test_writer_lock_wait_is_bounded(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from functools import cache
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +59,8 @@ def _resolve_from_import(source: str, node: ast.ImportFrom) -> str:
     return ".".join((*prefix, *suffix))
 
 
-def _import_edges() -> set[tuple[str, str]]:
+@cache
+def _import_edges() -> frozenset[tuple[str, str]]:
     edges: set[tuple[str, str]] = set()
     for path in APP_ROOT.rglob("*.py"):
         source = _module_name(path)
@@ -68,7 +70,7 @@ def _import_edges() -> set[tuple[str, str]]:
                 edges.update((source, alias.name) for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 edges.add((source, _resolve_from_import(source, node)))
-    return edges
+    return frozenset(edges)
 
 
 def _internal_import_cycle() -> list[str]:

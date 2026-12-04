@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterable
 from typing import Any
 
 from .errors import SchemaError
@@ -19,7 +20,7 @@ def _encode(value: Any) -> str:
 
 
 def _decode(value: str) -> Any:
-    return decode_json(value.encode("utf-8"), source="SQLite payload")
+    return decode_json(value, source="SQLite payload")
 
 
 def read_store(connection: sqlite3.Connection, name: str, next_id: int | None) -> Any:
@@ -55,11 +56,7 @@ def read_store(connection: sqlite3.Connection, name: str, next_id: int | None) -
 
 def write_store(connection: sqlite3.Connection, name: str, data: Any) -> None:
     if name == "audit.events":
-        connection.execute("DELETE FROM audit_events")
-        connection.executemany(
-            "INSERT INTO audit_events(position, payload) VALUES (?, ?)",
-            [(index, _encode(event)) for index, event in enumerate(data)],
-        )
+        _sync_rows(connection, "audit_events", ("position",), ("payload",), enumerate(map(_encode, data)))
         return
     if name == "support.ticket_messages":
         _write_histories(connection, data)
@@ -67,14 +64,14 @@ def write_store(connection: sqlite3.Connection, name: str, data: Any) -> None:
     if name in DOCUMENT_TABLES:
         table = DOCUMENT_TABLES[name]
         _sync_rows(
-            connection, table, "field_name", {key: (_encode(value),) for key, value in data.items()}, ("payload",)
+            connection, table, ("field_name",), ("payload",), ((key, _encode(value)) for key, value in data.items())
         )
         return
     table = MAPPING_TABLES[name]
     records = data["items"] if name in INDEXED_STORES else data
     fields = INDEX_FIELDS.get(table, ())
-    rows = {}
-    recipients: dict[tuple[str, str], tuple[Any, ...]] = {}
+    rows = []
+    recipients = []
     for key, value in records.items():
         payload = value
         if name == "messaging.outbox" and isinstance(value, dict) and "recipients" in value:
@@ -86,44 +83,50 @@ def write_store(connection: sqlite3.Connection, name: str, data: Any) -> None:
             for recipient_key, recipient in raw_recipients.items():
                 if not isinstance(recipient, dict):
                     raise SchemaError(f"outbox event {key} recipient {recipient_key} must be an object")
-                recipients[(key, recipient_key)] = (
-                    recipient.get("status"),
-                    recipient.get("next_attempt_at"),
-                    _encode(recipient),
+                recipients.append(
+                    (key, recipient_key, recipient.get("status"), recipient.get("next_attempt_at"), _encode(recipient))
                 )
         indexed = tuple(
             str(value[field]) if isinstance(value, dict) and value.get(field) is not None else None for field in fields
         )
-        rows[key] = (_encode(payload), *indexed)
-    _sync_rows(connection, table, "record_key", rows, ("payload", *fields))
+        rows.append((key, _encode(payload), *indexed))
+    _sync_rows(connection, table, ("record_key",), ("payload", *fields), rows)
     if name == "messaging.outbox":
-        _write_recipients(connection, recipients)
+        _sync_rows(
+            connection,
+            "outbox_recipients",
+            ("event_key", "recipient_key"),
+            ("status", "next_attempt_at", "payload"),
+            recipients,
+        )
 
 
 def _sync_rows(
     connection: sqlite3.Connection,
     table: str,
-    key_field: str,
-    rows: dict[str, tuple[Any, ...]],
+    key_fields: tuple[str, ...],
     fields: tuple[str, ...],
+    rows: Iterable[tuple[Any, ...]],
 ) -> None:
     """Write only changed rows while preserving stable keys and insertion order."""
 
-    columns = ", ".join(fields)
+    key_count = len(key_fields)
+    keys = ", ".join(key_fields)
+    columns = ", ".join((*key_fields, *fields))
     # All identifiers originate in sqlite_schema; entity keys and values use bindings.
     existing = {
-        row[0]: tuple(row[1:])
-        for row in connection.execute(f"SELECT {key_field}, {columns} FROM {table}")  # nosec B608
+        row[:key_count]: row[key_count:]
+        for row in connection.execute(f"SELECT {columns} FROM {table}")  # nosec B608
     }
-    removed = set(existing) - set(rows)
-    connection.executemany(f"DELETE FROM {table} WHERE {key_field}=?", [(key,) for key in removed])  # nosec B608
     updates = ", ".join(f"{field}=excluded.{field}" for field in fields)
-    placeholders = ", ".join("?" for _ in range(len(fields) + 1))
+    placeholders = ", ".join("?" for _ in range(len(fields) + key_count))
     connection.executemany(
-        f"INSERT INTO {table}({key_field}, {columns}) VALUES ({placeholders}) "  # nosec B608
-        f"ON CONFLICT({key_field}) DO UPDATE SET {updates}",
-        [(key, *values) for key, values in rows.items() if existing.get(key) != values],
+        f"INSERT INTO {table}({columns}) VALUES ({placeholders}) "  # nosec B608
+        f"ON CONFLICT({keys}) DO UPDATE SET {updates}",
+        (row for row in rows if existing.pop(row[:key_count], None) != row[key_count:]),
     )
+    match_key = " AND ".join(f"{field}=?" for field in key_fields)
+    connection.executemany(f"DELETE FROM {table} WHERE {match_key}", existing)  # nosec B608
 
 
 def _write_histories(connection: sqlite3.Connection, histories: dict[str, Any]) -> None:
@@ -137,37 +140,16 @@ def _write_histories(connection: sqlite3.Connection, histories: dict[str, Any]) 
     connection.executemany(
         "INSERT INTO ticket_histories(ticket_key) VALUES (?)", [(key,) for key in histories if key not in existing]
     )
-    for key, messages in histories.items():
-        old = [
-            row[0]
-            for row in connection.execute(
-                "SELECT payload FROM ticket_messages WHERE ticket_key=? ORDER BY position", (key,)
-            )
-        ]
-        encoded = [_encode(message) for message in messages]
-        if encoded != old:
-            connection.execute("DELETE FROM ticket_messages WHERE ticket_key=?", (key,))
-            connection.executemany(
-                "INSERT INTO ticket_messages(ticket_key, position, payload) VALUES (?, ?, ?)",
-                [(key, index, payload) for index, payload in enumerate(encoded)],
-            )
-
-
-def _write_recipients(connection: sqlite3.Connection, recipients: dict[tuple[str, str], tuple[Any, ...]]) -> None:
-    existing = {
-        (row[0], row[1]): tuple(row[2:])
-        for row in connection.execute(
-            "SELECT event_key, recipient_key, status, next_attempt_at, payload FROM outbox_recipients"
-        )
-    }
-    connection.executemany(
-        "DELETE FROM outbox_recipients WHERE event_key=? AND recipient_key=?", list(set(existing) - set(recipients))
-    )
-    connection.executemany(
-        "INSERT INTO outbox_recipients(event_key, recipient_key, status, next_attempt_at, payload) VALUES (?, ?, ?, ?, ?) "
-        "ON CONFLICT(event_key, recipient_key) DO UPDATE SET status=excluded.status, "
-        "next_attempt_at=excluded.next_attempt_at, payload=excluded.payload",
-        [(*key, *values) for key, values in recipients.items() if existing.get(key) != values],
+    _sync_rows(
+        connection,
+        "ticket_messages",
+        ("ticket_key", "position"),
+        ("payload",),
+        (
+            (key, index, _encode(message))
+            for key, messages in histories.items()
+            for index, message in enumerate(messages)
+        ),
     )
 
 

@@ -62,21 +62,27 @@ class LayoutManifest:
     sha256: str
 
 
-def build_store_document(name: str, revision: int, data: Any) -> StoreDocument:
+def validate_store_data(name: str, revision: int, data: Any) -> None:
+    """Check the same store and UTF-8 JSON contracts for both backends."""
     spec = STORE_SPECS.get(name)
     if spec is None:
         raise SchemaError(f"unknown store: {name!r}")
-    revision = _non_negative_int(revision, f"{name}.revision")
+    _non_negative_int(revision, f"{name}.revision")
     spec.validate_data(data)
     _validate_json_value(data, f"{name}.data")
+
+
+def build_store_document(name: str, revision: int, data: Any) -> StoreDocument:
+    validate_store_data(name, revision, data)
+    snapshot = copy.deepcopy(data)
     document = {
         "schema_version": STORE_SCHEMA_VERSION,
         "revision": revision,
         "store": name,
-        "data": copy.deepcopy(data),
+        "data": snapshot,
     }
     payload = encode_json(document)
-    return StoreDocument(name, revision, copy.deepcopy(data), payload, sha256_bytes(payload))
+    return StoreDocument(name, revision, snapshot, payload, sha256_bytes(payload))
 
 
 def parse_store_document(name: str, raw: Any, payload: bytes) -> StoreDocument:
@@ -147,7 +153,11 @@ def build_layout_manifest(
 
 
 def _validate_json_value(value: Any, label: str) -> None:
-    if value is None or isinstance(value, (str, bool, int)):
+    if isinstance(value, str):
+        # A JSON escape can decode to a lone surrogate, which cannot be stored as UTF-8.
+        value.encode("utf-8")
+        return
+    if value is None or isinstance(value, int):
         return
     if isinstance(value, float):
         if not math.isfinite(value):
@@ -161,6 +171,7 @@ def _validate_json_value(value: Any, label: str) -> None:
         for key, item in value.items():
             if not isinstance(key, str):
                 raise SchemaError(f"{label} contains a non-string object key")
+            key.encode("utf-8")
             _validate_json_value(item, f"{label}.{key}")
         return
     raise SchemaError(f"{label} contains non-JSON value of type {type(value).__name__}")
@@ -222,4 +233,5 @@ __all__ = [
     "build_store_document",
     "parse_layout_manifest",
     "parse_store_document",
+    "validate_store_data",
 ]

@@ -8,7 +8,6 @@ from typing import Any
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
-from ..bot.guards import authorized_ids
 from ..bot.help import render_support_contact
 from ..bot.ui import (
     SEP,
@@ -20,7 +19,7 @@ from ..bot.ui import (
     wrap_as_codeblock_html,
 )
 from ..storage import get_user_meta_copy, product_settings_snapshot
-from ..users.staff import staff_internal_identity, staff_internal_name
+from ..users.staff import is_active_admin_meta, staff_internal_identity, staff_internal_name
 from .history import (
     MAX_TICKET_HISTORY_CHARS,
     MAX_TICKET_HISTORY_ITEM_CHARS,
@@ -39,11 +38,6 @@ def _ticket_status_label(ticket: Ticket | dict[str, Any]) -> str:
     if status == "closed":
         return "закрыт"
     return "ожидает исполнителя"
-
-
-def _ticket_assignee_is_active(ticket: Ticket | dict[str, Any]) -> bool:
-    assignee_id = _safe_int(ticket.get("assignee_id"))
-    return bool(assignee_id and assignee_id in set(authorized_ids(role_filter="admin")))
 
 
 def _attachment_label(attachment: Mapping[str, Any]) -> str:
@@ -127,7 +121,7 @@ def _ticket_admin_kb(ticket: dict[str, Any], admin_uid: int) -> InlineKeyboardMa
     status = str(ticket.get("status", "open"))
     assignee_id = _safe_int(ticket.get("assignee_id"))
     if ticket_id and status != "closed":
-        if not assignee_id or not _ticket_assignee_is_active(ticket):
+        if not assignee_id or not is_active_admin_meta(get_user_meta_copy(assignee_id)):
             rows.append(
                 [InlineKeyboardButton("🫳 Взять в работу", callback_data=f"ticket:take:{ticket_id}")],
             )

@@ -62,6 +62,25 @@ async def test_user_update_is_persisted_in_separate_domain_stores(isolated_stora
     assert snapshot.data("subscriptions.accounts")["42"]["service_tier"] == "subscriber"
 
 
+@pytest.mark.asyncio
+async def test_selected_ticket_and_maintenance_records_are_independent_copies(isolated_storage: None) -> None:
+    def seed(cfg: storage.ImportantData) -> list:
+        cfg.tickets["1"] = {"id": 1, "user_id": 42, "messages": [{"text": "first"}]}
+        cfg.maintenance = {"active": True, "scope": {"name": "all"}}
+        return cfg.tickets["1"]["messages"]
+
+    original_messages = await storage.update_important_data(seed)
+    original_messages.clear()
+    maintenance = storage.get_active_maintenance()
+    assert maintenance is not None
+    maintenance["scope"].clear()
+    storage.get_all_tickets_snapshot()["1"]["messages"].clear()
+    storage.get_user_open_tickets(42)[0]["messages"][0]["text"] = "changed"
+
+    assert storage.get_active_maintenance() == {"active": True, "scope": {"name": "all"}}
+    assert storage.get_ticket_copy(1)["messages"] == [{"text": "first"}]
+
+
 def test_malformed_outbox_state_is_normalized_without_crash() -> None:
     normalized = normalize_outbox(
         {

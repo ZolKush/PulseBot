@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import sys
@@ -77,20 +76,6 @@ def _check_operator_config_permissions(path_value: str, field_name: str) -> list
     return []
 
 
-def _check_json_object(path_value: str, field_name: str) -> list[str]:
-    """Validate a JSON object without rewriting it."""
-    path = Path(path_value)
-    if not path.exists():
-        return []
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        return [f"{field_name}: существующий файл содержит некорректный JSON: {path} ({exc})"]
-    if not isinstance(raw, dict):
-        return [f"{field_name}: корнем JSON должен быть объект: {path}"]
-    return []
-
-
 def _check_split_storage(data_dir: str) -> list[str]:
     import sqlite3
 
@@ -118,15 +103,14 @@ def _check_split_storage(data_dir: str) -> list[str]:
         return [f"DATA_DIR: SQLite повреждена или требует recovery под блокировкой процесса: {exc}"]
 
     errors: list[str] = []
-    if snapshot is not None:
-        grants = snapshot.data("access.grants")
-        owners = sum(
-            1
-            for meta in grants.values()
-            if isinstance(meta, dict) and meta.get("role") == "admin" and meta.get("admin_level") == "owner"
-        )
-        if owners > 1:
-            errors.append("DATA_DIR: найдено несколько руководителей сервиса")
+    grants = snapshot.stores["access.grants"].data
+    owners = sum(
+        1
+        for meta in grants.values()
+        if isinstance(meta, dict) and meta.get("role") == "admin" and meta.get("admin_level") == "owner"
+    )
+    if owners > 1:
+        errors.append("DATA_DIR: найдено несколько руководителей сервиса")
     errors.extend(_check_private_data_permissions(str(backend.database_path), "DATA_DIR"))
     return list(dict.fromkeys(errors))
 

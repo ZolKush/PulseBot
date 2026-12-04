@@ -34,7 +34,6 @@ class StorageFacade:
     def __init__(self) -> None:
         self._backend: SQLiteBackend | None = None
         self._captcha: CaptchaStore | None = None
-        self._data_dir: Path | None = None
         self._user = UserData()
         self._important = ImportantData()
         self._revision = 0
@@ -60,7 +59,6 @@ class StorageFacade:
         with self._publish_lock:
             self._captcha = captcha
             self._backend = backend
-            self._data_dir = backend.data_root
             self._user = user
             self._important = important
             self._revision = revision
@@ -80,11 +78,7 @@ class StorageFacade:
         return self._backend is not None
 
     def data_dir(self) -> Path:
-        self._require_backend()
-        data_dir = self._data_dir
-        if data_dir is None:
-            raise StorageNotInitializedError("storage data directory is unavailable")
-        return data_dir
+        return self._require_backend().data_root
 
     def revision(self) -> int:
         self._require_backend()
@@ -153,36 +147,36 @@ class StorageFacade:
         with self._publish_lock:
             return copy.deepcopy(self._user.audit_log)
 
-    def important_snapshot(self) -> ImportantData:
-        with self._publish_lock:
-            return copy.deepcopy(self._important)
-
     def owner_meta(self) -> dict[str, Any] | None:
-        for meta in self.authorized_users().values():
-            if is_owner_meta(meta):
-                return meta
+        with self._publish_lock:
+            for meta in self._user.authorized_users.values():
+                if is_owner_meta(meta):
+                    return copy.deepcopy(meta)
         return None
 
     def user_audit_entries(self, user_id: int, *, limit: int = 5) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
-        for item in reversed(self.audit_log()):
-            try:
-                target = int(item.get("target_user_id", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            if target == int(user_id):
-                result.append(item)
-                if len(result) >= max(1, int(limit)):
-                    break
+        with self._publish_lock:
+            for item in reversed(self._user.audit_log):
+                try:
+                    target = int(item.get("target_user_id", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if target == int(user_id):
+                    result.append(copy.deepcopy(item))
+                    if len(result) >= max(1, int(limit)):
+                        break
         return result
 
     def active_maintenance(self) -> dict[str, Any] | None:
-        item = self.important_snapshot().maintenance
-        return item if item.get("active") else None
+        with self._publish_lock:
+            item = self._important.maintenance
+            return copy.deepcopy(item) if item.get("active") else None
 
     def scheduled_maintenance(self) -> dict[str, Any] | None:
-        item = self.important_snapshot().scheduled_maintenance
-        return item if item.get("id") else None
+        with self._publish_lock:
+            item = self._important.scheduled_maintenance
+            return copy.deepcopy(item) if item.get("id") else None
 
     def ticket(self, ticket_id: int) -> dict[str, Any] | None:
         with self._publish_lock:
@@ -190,21 +184,23 @@ class StorageFacade:
             return copy.deepcopy(item) if isinstance(item, dict) else None
 
     def all_tickets(self) -> dict[str, dict[str, Any]]:
-        return {
-            key: copy.deepcopy(value)
-            for key, value in self.important_snapshot().tickets.items()
-            if isinstance(value, dict)
-        }
+        with self._publish_lock:
+            return {
+                key: copy.deepcopy(value) for key, value in self._important.tickets.items() if isinstance(value, dict)
+            }
 
     def user_open_tickets(self, user_id: int) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
-        for ticket in self.all_tickets().values():
-            try:
-                owner_id = int(ticket.get("user_id", 0) or 0)
-            except (TypeError, ValueError):
-                continue
-            if owner_id == user_id and str(ticket.get("status", "open")) != "closed":
-                result.append(ticket)
+        with self._publish_lock:
+            for ticket in self._important.tickets.values():
+                if not isinstance(ticket, dict):
+                    continue
+                try:
+                    owner_id = int(ticket.get("user_id", 0) or 0)
+                except (TypeError, ValueError):
+                    continue
+                if owner_id == user_id and str(ticket.get("status", "open")) != "closed":
+                    result.append(copy.deepcopy(ticket))
         return result
 
     def admin_name(self, admin_id: int) -> str | None:

@@ -14,7 +14,7 @@ from ..config import MENU_SUBSCRIPTION
 from ..storage import authorized_users_snapshot, get_user_meta_copy
 from ..users.staff import (
     can_manage_maintenance_meta,
-    is_lead_or_owner_meta,
+    is_active_admin_meta,
     is_owner_meta,
     staff_public_signature,
     staff_title_label,
@@ -50,25 +50,7 @@ def is_enabled(update: Update) -> bool:
 
 def is_admin(update: Update) -> bool:
     uid = get_user_id(update)
-    if uid is None:
-        return False
-    meta = get_user_meta(uid)
-    return bool(
-        meta
-        and meta.get("role") == "admin"
-        and meta.get("access_state", "approved") == "approved"
-        and meta.get("enabled", True)
-    )
-
-
-def is_owner(update: Update) -> bool:
-    uid = get_user_id(update)
-    return bool(uid is not None and is_owner_meta(get_user_meta(uid)))
-
-
-def is_lead_or_owner(update: Update) -> bool:
-    uid = get_user_id(update)
-    return bool(uid is not None and is_lead_or_owner_meta(get_user_meta(uid)))
+    return uid is not None and is_active_admin_meta(get_user_meta(uid))
 
 
 def has_subscriber_access(meta: dict[str, Any] | None) -> bool:
@@ -135,81 +117,46 @@ def require_private(func: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-def require_auth(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role=None):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
-
-    return wrapper
+Handler = Callable[..., Any]
 
 
-def require_admin(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role="admin"):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
+def _require_access(role: str | None) -> Callable[[Handler], Handler]:
+    def decorate(func: Handler) -> Handler:
+        @wraps(func)
+        async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
+            if not await _ensure_access(update, role):
+                return ConversationHandler.END
+            return await func(update, context, *args, **kwargs)
 
-    return wrapper
+        return wrapper
 
-
-def require_subscriber(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role="subscriber"):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
-
-    return wrapper
+    return decorate
 
 
-def require_owner(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role="owner"):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
-
-    return wrapper
-
-
-def require_lead(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role="lead"):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
-
-    return wrapper
-
-
-def require_maintenance(func: Callable[..., Any]) -> Callable[..., Any]:
-    @wraps(func)
-    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args: Any, **kwargs: Any):
-        if not await _ensure_access(update, role="maintenance"):
-            return ConversationHandler.END
-        return await func(update, context, *args, **kwargs)
-
-    return wrapper
+require_auth = _require_access(None)
+require_admin = _require_access("admin")
+require_subscriber = _require_access("subscriber")
+require_owner = _require_access("owner")
+require_maintenance = _require_access("maintenance")
 
 
 async def _ensure_access(update: Update, role: str | None) -> bool:
     if not is_private(update):
         return False
-    if not is_authorized(update):
+    uid = get_user_id(update)
+    meta = get_user_meta(uid) if uid is not None else None
+    if not meta or meta.get("access_state", "approved") != "approved":
         await reply_need_auth(update)
         return False
-    if not is_enabled(update):
+    if not meta.get("enabled", True):
         await reply_disabled(update)
         return False
     message = update.effective_message
-    if role == "admin" and not is_admin(update):
+    if role == "admin" and meta.get("role") != "admin":
         if message:
             await message.reply_text("Доступ только для администратора.")
         return False
-    if role == "subscriber" and not has_subscriber_access(get_user_meta(get_user_id(update) or 0)):
+    if role == "subscriber" and not has_subscriber_access(meta):
         if message:
             await message.reply_text(
                 "🔒 Этот раздел доступен подписчикам. Откройте раздел подключения, чтобы запросить тест или купить подписку.",
@@ -218,15 +165,11 @@ async def _ensure_access(update: Update, role: str | None) -> bool:
                 ),
             )
         return False
-    if role == "owner" and not is_owner(update):
+    if role == "owner" and not is_owner_meta(meta):
         if message:
             await message.reply_text("Это действие доступно только руководителю сервиса.")
         return False
-    if role == "lead" and not is_lead_or_owner(update):
-        if message:
-            await message.reply_text("Это действие доступно ведущему инженеру сопровождения или руководителю сервиса.")
-        return False
-    if role == "maintenance" and not can_manage_maintenance_meta(get_user_meta(get_user_id(update) or 0)):
+    if role == "maintenance" and not can_manage_maintenance_meta(meta):
         if message:
             await message.reply_text(
                 "Техработами могут управлять инженер сопровождения, "

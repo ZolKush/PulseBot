@@ -150,6 +150,3 @@ def parse_clock_range(text: str) -> tuple[int, int, int, int] | None:
     if not (0 <= start_hour <= 23 and 0 <= end_hour <= 23):
         return None
     return start_hour, start_minute, end_hour, end_minute
-
-
-_calendar_grid = calendar_grid

@@ -10,30 +10,6 @@ from __future__ import annotations
 import sys
 
 
-def _check_json_object(path_value: str, field_name: str) -> list[str]:
-    from .config.checks import _check_json_object as implementation
-
-    return implementation(path_value, field_name)
-
-
-def _check_private_data_permissions(path_value: str, field_name: str) -> list[str]:
-    from .config.checks import _check_private_data_permissions as implementation
-
-    return implementation(path_value, field_name)
-
-
-def _readable_file(path_value: str, field_name: str) -> list[str]:
-    from .config.checks import _readable_file as implementation
-
-    return implementation(path_value, field_name)
-
-
-def _writable_parent(path_value: str, field_name: str) -> list[str]:
-    from .config.checks import _writable_parent as implementation
-
-    return implementation(path_value, field_name)
-
-
 def validate_configuration() -> list[str]:
     from .config.checks import validate_configuration as implementation
 
@@ -59,14 +35,7 @@ def main() -> int:
         return 1
 
 
-__all__ = [
-    "_check_json_object",
-    "_check_private_data_permissions",
-    "_readable_file",
-    "_writable_parent",
-    "main",
-    "validate_configuration",
-]
+__all__ = ["main", "validate_configuration"]
 
 
 if __name__ == "__main__":

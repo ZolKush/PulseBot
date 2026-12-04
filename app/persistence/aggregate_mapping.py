@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from .aggregate_fields import (
@@ -37,7 +36,7 @@ def user_data_from_uow(uow: JsonUnitOfWork) -> UserData:
         profile = _object(profiles.get(user_id), f"users.profiles.{user_id}")
         grant = _object(grants.get(user_id), f"access.grants.{user_id}")
         account = _object(accounts.get(user_id), f"subscriptions.accounts.{user_id}")
-        meta = {**copy.deepcopy(profile), **copy.deepcopy(grant), **copy.deepcopy(account)}
+        meta = {**profile, **grant, **account}
         try:
             numeric_id = int(user_id)
         except (TypeError, ValueError) as exc:
@@ -59,7 +58,7 @@ def user_data_from_uow(uow: JsonUnitOfWork) -> UserData:
         authorized_users=users,
         outbox=_outbox_for_origin(uow.outbox.export(), "user"),
         request_seq=requests["next_id"],
-        service_requests=copy.deepcopy(requests["items"]),
+        service_requests=requests["items"],
         product_settings=normalize_product_settings(settings),
         audit_log=normalize_audit_log(uow.audit.export()),
     )
@@ -70,11 +69,11 @@ def important_data_from_uow(uow: JsonUnitOfWork) -> ImportantData:
     raw_messages = uow.ticket_messages.export()
     tickets: dict[str, Any] = {}
     for ticket_id, raw_ticket in tickets_store["items"].items():
-        ticket = copy.deepcopy(_object(raw_ticket, f"support.tickets.{ticket_id}"))
+        ticket = _object(raw_ticket, f"support.tickets.{ticket_id}")
         messages = raw_messages.get(ticket_id, [])
         if not isinstance(messages, list):
             raise SchemaError(f"support.ticket_messages.{ticket_id} must be an array")
-        ticket["messages"] = copy.deepcopy(messages)
+        ticket["messages"] = messages
         tickets[ticket_id] = ticket
     orphan_messages = sorted(set(raw_messages) - set(tickets))
     if orphan_messages:
@@ -84,8 +83,8 @@ def important_data_from_uow(uow: JsonUnitOfWork) -> ImportantData:
     return ImportantData(
         tickets_seq=tickets_store["next_id"],
         tickets=tickets,
-        maintenance=copy.deepcopy(_object(maintenance.get("active"), "maintenance.state.active")),
-        scheduled_maintenance=copy.deepcopy(_object(maintenance.get("scheduled"), "maintenance.state.scheduled")),
+        maintenance=_object(maintenance.get("active"), "maintenance.state.active"),
+        scheduled_maintenance=_object(maintenance.get("scheduled"), "maintenance.state.scheduled"),
         outbox=_outbox_for_origin(uow.outbox.export(), "important"),
         zabbix_alerts={} if zabbix_alerts is None else _object(zabbix_alerts, _ZABBIX_ALERTS_KEY),
     )
@@ -145,7 +144,7 @@ def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
     tickets: dict[str, Any] = {}
     messages: dict[str, Any] = {}
     for ticket_id, raw_ticket in aggregate.tickets.items():
-        ticket = copy.deepcopy(_object(raw_ticket, f"tickets.{ticket_id}"))
+        ticket = _object(raw_ticket, f"tickets.{ticket_id}").copy()
         declared_id = ticket.get("id")
         if isinstance(declared_id, bool) or not isinstance(declared_id, int) or str(declared_id) != str(ticket_id):
             raise SchemaError(f"tickets.{ticket_id} id does not match its key")
@@ -153,15 +152,15 @@ def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
         if not isinstance(raw_messages, list):
             raise SchemaError(f"tickets.{ticket_id}.messages must be an array")
         tickets[str(ticket_id)] = ticket
-        messages[str(ticket_id)] = copy.deepcopy(raw_messages)
+        messages[str(ticket_id)] = raw_messages
         tickets_seq = max(tickets_seq, declared_id)
 
     uow.tickets.replace_all(next_id=tickets_seq, items=tickets)
     uow.ticket_messages.replace(messages)
     uow.maintenance.replace(
         {
-            "active": copy.deepcopy(_object(aggregate.maintenance, "maintenance")),
-            "scheduled": copy.deepcopy(_object(aggregate.scheduled_maintenance, "scheduled_maintenance")),
+            "active": _object(aggregate.maintenance, "maintenance"),
+            "scheduled": _object(aggregate.scheduled_maintenance, "scheduled_maintenance"),
         }
     )
     _replace_outbox_origin(uow, "important", aggregate.outbox)
@@ -174,12 +173,13 @@ def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
 def _outbox_for_origin(raw: dict[str, Any], origin: str) -> dict[str, dict[str, Any]]:
     result: dict[str, dict[str, Any]] = {}
     for event_id, raw_event in raw.items():
-        event = copy.deepcopy(_object(raw_event, f"messaging.outbox.{event_id}"))
-        event_origin = event.pop(OUTBOX_ORIGIN_FIELD, None)
+        event = _object(raw_event, f"messaging.outbox.{event_id}")
+        event_origin = event.get(OUTBOX_ORIGIN_FIELD)
         if event_origin not in OUTBOX_ORIGINS:
             raise SchemaError(f"messaging.outbox.{event_id} has no valid origin")
         if event_origin == origin:
-            result[event_id] = event
+            result[event_id] = event.copy()
+            del result[event_id][OUTBOX_ORIGIN_FIELD]
     return normalize_outbox(result)
 
 
@@ -195,19 +195,17 @@ def _replace_outbox_origin(uow: JsonUnitOfWork, origin: str, raw: Any) -> None:
         if event_origin not in OUTBOX_ORIGINS:
             raise SchemaError(f"messaging.outbox.{event_id} has no valid origin")
         if event_origin != origin:
-            retained[event_id] = copy.deepcopy(event)
+            retained[event_id] = event
     collision = sorted(set(retained) & set(events))
     if collision:
         raise StorageConflictError(f"outbox event id collision between origins: {collision}")
     for event_id, event in events.items():
-        tagged = copy.deepcopy(event)
-        tagged[OUTBOX_ORIGIN_FIELD] = origin
-        retained[event_id] = tagged
+        retained[event_id] = {**event, OUTBOX_ORIGIN_FIELD: origin}
     uow.outbox.replace(retained)
 
 
 def _select(source: dict[str, Any], fields: frozenset[str]) -> dict[str, Any]:
-    return {key: copy.deepcopy(source[key]) for key in sorted(fields) if key in source}
+    return {key: source[key] for key in sorted(fields) if key in source}
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:

@@ -178,7 +178,7 @@ def normalize_audit_log(raw: Any) -> list[dict[str, Any]]:
                 "details": copy.deepcopy(item.get("details")) if isinstance(item.get("details"), dict) else {},
             }
         )
-    return result[-2000:]
+    return result
 
 
 def normalize_outbox(raw: Any) -> dict[str, dict[str, Any]]:

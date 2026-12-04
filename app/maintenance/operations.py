@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 from ..config import TZ
 from ..storage import ImportantData, enqueue_important_outbox, update_important_data
-from .models import coerce_scheduled_maintenance
+from .models import ScheduledMaintenance
 from .notifications import enqueue_maintenance_notice, make_maintenance_notice_event
 from .policy import scope_is_current
 from .records import scheduled_to_active_record
@@ -272,7 +272,7 @@ async def activate_scheduled_maintenance(
         existing = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
         if existing.get("active"):
             return None
-        cfg.maintenance = dict(scheduled_to_active_record(coerce_scheduled_maintenance(current)))
+        cfg.maintenance = dict(scheduled_to_active_record(cast(ScheduledMaintenance, current)))
         cfg.scheduled_maintenance = {}
         _discard_schedule_warnings(cfg, str(current.get("id") or ""))
         enqueue_maintenance_notice(cfg, notice_event)

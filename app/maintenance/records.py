@@ -101,8 +101,3 @@ def scheduled_to_active_record(scheduled: ScheduledMaintenance) -> Maintenance:
         author_signature_version=1,
         updated_at=start_at.isoformat(),
     )
-
-
-_build_maint_record = build_maintenance_record
-_build_scheduled_maint_record = build_scheduled_maintenance_record
-_scheduled_to_active_record = scheduled_to_active_record

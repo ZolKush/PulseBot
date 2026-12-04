@@ -8,7 +8,7 @@ from telegram.ext import ConversationHandler
 
 from app import storage
 from app.config import TZ
-from app.tickets import user_handlers
+from app.tickets import user_handlers, views
 from app.tickets.history import MAX_TICKET_MESSAGES_STORED, _append_ticket_message
 from app.tickets.operations import TicketFlowError, _build_ticket_record, create_ticket, monthly_ticket_reset_at
 from app.tickets.views import _format_ticket_for_admin, _format_ticket_for_user, _ticket_admin_kb
@@ -119,6 +119,24 @@ def test_malformed_legacy_ticket_does_not_break_admin_view() -> None:
 
     assert len(text) < 4096
     assert keyboard.inline_keyboard
+
+
+@pytest.mark.parametrize(
+    ("assignee", "can_take"),
+    [(None, True), (_user(42), True), (_admin(42, access_state="blocked"), True), (_admin(42), False)],
+)
+def test_reassignment_button_checks_only_current_assignee(monkeypatch, assignee, can_take):
+    looked_up = []
+
+    def lookup(uid):
+        looked_up.append(uid)
+        return assignee
+
+    monkeypatch.setattr(views, "get_user_meta_copy", lookup)
+    keyboard = _ticket_admin_kb({"id": 7, "status": "in_progress", "assignee_id": 42}, 1)
+    callbacks = {button.callback_data for row in keyboard.inline_keyboard for button in row}
+    assert ("ticket:take:7" in callbacks) == can_take
+    assert looked_up == [42]
 
 
 def test_legacy_staff_identity_is_hidden_from_user_ticket_history() -> None:

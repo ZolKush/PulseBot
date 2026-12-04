@@ -17,7 +17,7 @@ from .errors import CommittedTransactionError, SchemaError, StorageConflictError
 from .io import decode_json, fsync_directory, secure_directory, tighten_file_permissions
 from .layout import STORE_SPECS, default_store_data
 from .locking import StateLock
-from .schema import build_store_document
+from .schema import validate_store_data
 from .snapshots import BackendSnapshot, StoreSnapshot
 from .sqlite_records import read_store, write_store
 from .sqlite_schema import DATABASE_FILENAME, INDEXED_STORES, SCHEMA_VERSION, create_schema
@@ -95,7 +95,7 @@ class SQLiteBackend:
         if set(initial) != set(STORE_SPECS):
             raise SchemaError("initial store set mismatch")
         for name, data in initial.items():
-            build_store_document(name, 1, data)
+            validate_store_data(name, 1, data)
         if migration is not None and not isinstance(migration, dict):
             raise SchemaError("migration must be an object or null")
         try:
@@ -149,7 +149,7 @@ class SQLiteBackend:
             raise SchemaError(f"unknown stores in commit: {unknown}")
         # Validate the whole mutation before acquiring the SQL writer lock.
         for name, data in changes.items():
-            build_store_document(name, 1, data)
+            validate_store_data(name, 1, data)
         with contextlib.closing(self.connect()) as connection:
             connection.execute("BEGIN IMMEDIATE")
             committed = False
@@ -219,7 +219,7 @@ class SQLiteBackend:
             _, revision, tx_id, raw_migration = row
             if not isinstance(revision, int) or revision < 1 or not isinstance(tx_id, str) or not tx_id:
                 raise SchemaError("invalid SQLite storage metadata")
-            migration = decode_json(raw_migration.encode("utf-8"), source="SQLite migration") if raw_migration else None
+            migration = decode_json(raw_migration, source="SQLite migration") if raw_migration else None
             if migration is not None and not isinstance(migration, dict):
                 raise SchemaError("SQLite migration must be an object or null")
             versions = dict(
@@ -233,7 +233,7 @@ class SQLiteBackend:
             stores = {}
             for name, (version, next_id) in versions.items():
                 data = read_store(connection, name, next_id)
-                build_store_document(name, version, data)
+                validate_store_data(name, version, data)
                 if version < 1 or version > revision:
                     raise SchemaError(f"invalid SQLite store revision: {name}")
                 stores[name] = StoreSnapshot(name, version, data)

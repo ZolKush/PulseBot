@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Protocol
@@ -109,8 +108,7 @@ class JsonUnitOfWork:
             raise RuntimeError("Unit of Work has already been rolled back")
         if self._committed:
             raise RuntimeError("Unit of Work has already been committed")
-        exports = self._exports()
-        changes = {store_name: value for store_name, value in exports.items() if value != self._original[store_name]}
+        changes = self._changes()
         try:
             self._snapshot = self.backend.commit(base_revision=snapshot.revision, changes=changes)
         except (PreparedTransactionError, CommittedTransactionError):
@@ -124,8 +122,7 @@ class JsonUnitOfWork:
             raise RuntimeError("Unit of Work has already been rolled back")
         if self._committed:
             raise RuntimeError("Unit of Work has already been committed")
-        exports = self._exports()
-        changes = {store_name: value for store_name, value in exports.items() if value != self._original[store_name]}
+        changes = self._changes()
         task = asyncio.create_task(
             asyncio.to_thread(
                 self.backend.commit,
@@ -175,7 +172,7 @@ class JsonUnitOfWork:
         self.audit = ListRepository(self._original["audit.events"])
         self._entered = True
 
-    def _exports(self) -> dict[str, Any]:
+    def _changes(self) -> dict[str, Any]:
         exports: dict[str, Any] = {}
         for attribute, store_name in self._MAPPING_STORES.items():
             mapping_repository: MappingRepository = getattr(self, attribute)
@@ -187,7 +184,7 @@ class JsonUnitOfWork:
             document_repository: DocumentRepository = getattr(self, attribute)
             exports[store_name] = document_repository.export()
         exports["audit.events"] = self.audit.export()
-        return copy.deepcopy(exports)
+        return {name: data for name, data in exports.items() if data != self._original[name]}
 
     def _require_active(self) -> BackendSnapshot:
         if not self._entered or self._snapshot is None or self._closed:

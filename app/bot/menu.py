@@ -52,11 +52,6 @@ def main_menu_inline_kb_for_meta(meta: dict[str, Any] | None) -> InlineKeyboardM
     return InlineKeyboardMarkup(rows)
 
 
-def main_menu_inline_kb_for_admin(is_admin_user: bool) -> InlineKeyboardMarkup:
-    meta = {"role": "admin", "service_tier": "subscriber"} if is_admin_user else {"service_tier": "subscriber"}
-    return main_menu_inline_kb_for_meta(meta)
-
-
 def main_menu_inline_kb(update: Update) -> InlineKeyboardMarkup:
     uid = get_user_id(update)
     return main_menu_inline_kb_for_meta(get_user_meta(uid) if uid is not None else None)

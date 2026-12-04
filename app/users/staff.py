@@ -9,12 +9,6 @@ STAFF_TITLE_MAINTAINER = "maintenance_engineer"
 STAFF_TITLE_LEAD = "lead_maintenance_engineer"
 STAFF_TITLE_OWNER = "service_manager"
 
-STAFF_TITLES = (
-    STAFF_TITLE_SUPPORT,
-    STAFF_TITLE_MAINTAINER,
-    STAFF_TITLE_LEAD,
-    STAFF_TITLE_OWNER,
-)
 REGULAR_STAFF_TITLES = (
     STAFF_TITLE_SUPPORT,
     STAFF_TITLE_MAINTAINER,
@@ -34,6 +28,15 @@ STAFF_DISPLAY_MODES = (STAFF_DISPLAY_TITLE, STAFF_DISPLAY_TITLE_ALIAS)
 
 def is_admin_meta(meta: dict[str, Any] | None) -> bool:
     return bool(meta and meta.get("role") == "admin")
+
+
+def is_active_admin_meta(meta: dict[str, Any] | None) -> bool:
+    return bool(
+        meta
+        and is_admin_meta(meta)
+        and meta.get("access_state", "approved") == "approved"
+        and meta.get("enabled", True)
+    )
 
 
 def is_owner_meta(meta: dict[str, Any] | None) -> bool:
@@ -118,18 +121,6 @@ def can_manage_maintenance_meta(meta: dict[str, Any] | None) -> bool:
     )
 
 
-def can_manage_subscription_dates_meta(meta: dict[str, Any] | None) -> bool:
-    return is_lead_or_owner_meta(meta)
-
-
-def can_send_payment_reminders_meta(meta: dict[str, Any] | None) -> bool:
-    return is_lead_or_owner_meta(meta)
-
-
-def can_confirm_payments_meta(meta: dict[str, Any] | None) -> bool:
-    return is_owner_meta(meta)
-
-
 def is_billing_exempt_meta(meta: dict[str, Any] | None) -> bool:
     return is_owner_meta(meta)
 
@@ -144,12 +135,9 @@ __all__ = [
     "STAFF_TITLE_MAINTAINER",
     "STAFF_TITLE_OWNER",
     "STAFF_TITLE_SUPPORT",
-    "STAFF_TITLES",
-    "can_confirm_payments_meta",
     "can_edit_help_meta",
     "can_manage_maintenance_meta",
-    "can_manage_subscription_dates_meta",
-    "can_send_payment_reminders_meta",
+    "is_active_admin_meta",
     "is_admin_meta",
     "is_billing_exempt_meta",
     "is_lead_or_owner_meta",

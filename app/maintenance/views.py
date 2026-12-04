@@ -239,20 +239,3 @@ def _parse_datetime(value: object) -> datetime | None:
         return datetime.fromisoformat(str(value or ""))
     except (TypeError, ValueError):
         return None
-
-
-format_maint = format_maintenance
-format_scheduled_maint = format_scheduled_maintenance
-_fmt_dt_short = format_datetime_short
-_maint_control_kb = maintenance_control_keyboard
-_maint_end_confirm_kb = maintenance_end_confirm_keyboard
-_scheduled_control_kb = scheduled_control_keyboard
-_scheduled_cancel_confirm_kb = scheduled_cancel_confirm_keyboard
-_maint_panel_text = maintenance_panel_text
-_scheduled_panel_text = scheduled_panel_text
-_maint_extend_notice = maintenance_extend_notice
-_maint_end_notice = maintenance_end_notice
-_maint_active_reminder_text = maintenance_active_reminder_text
-_maint_scheduled_soon_notice = maintenance_scheduled_soon_notice
-_maint_scheduled_cancel_notice = maintenance_scheduled_cancel_notice
-_maint_scheduled_start_notice = maintenance_scheduled_start_notice

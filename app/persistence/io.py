@@ -59,10 +59,10 @@ def _reject_duplicate_keys(pairs: Iterable[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def decode_json(payload: bytes, *, source: str = "JSON") -> Any:
+def decode_json(payload: bytes | str, *, source: str = "JSON") -> Any:
     try:
         return json.loads(
-            payload.decode("utf-8"),
+            payload.decode("utf-8") if isinstance(payload, bytes) else payload,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=lambda value: _reject_non_finite(value, source),
         )

@@ -107,10 +107,6 @@ async def upsert_user_meta(user_id: int, meta: dict[str, Any]) -> dict[str, Any]
     return await update_user_data(apply)
 
 
-async def remove_user_meta(user_id: int) -> dict[str, Any] | None:
-    return await update_user_data(lambda aggregate: aggregate.authorized_users.pop(str(user_id), None))
-
-
 async def set_maintenance_record(payload: dict[str, Any]) -> dict[str, Any]:
     def apply(aggregate: ImportantData) -> dict[str, Any]:
         aggregate.maintenance = copy.deepcopy(payload)
@@ -119,26 +115,10 @@ async def set_maintenance_record(payload: dict[str, Any]) -> dict[str, Any]:
     return await update_important_data(apply)
 
 
-async def clear_maintenance_record() -> None:
-    await update_important_data(lambda aggregate: setattr(aggregate, "maintenance", {}))
-
-
 async def set_scheduled_maintenance_record(payload: dict[str, Any]) -> dict[str, Any]:
     def apply(aggregate: ImportantData) -> dict[str, Any]:
         aggregate.scheduled_maintenance = copy.deepcopy(payload)
         return copy.deepcopy(payload)
-
-    return await update_important_data(apply)
-
-
-async def clear_scheduled_maintenance_record() -> None:
-    await update_important_data(lambda aggregate: setattr(aggregate, "scheduled_maintenance", {}))
-
-
-async def next_ticket_seq() -> int:
-    def apply(aggregate: ImportantData) -> int:
-        aggregate.tickets_seq += 1
-        return aggregate.tickets_seq
 
     return await update_important_data(apply)
 

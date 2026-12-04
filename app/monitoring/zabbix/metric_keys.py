@@ -36,8 +36,15 @@ METRIC_PATTERNS = (
 # A wildcard denotes one nonempty Zabbix parameter. Quoted interface names
 # can themselves contain commas, closing brackets or escaped double quotes.
 _ARGUMENT = r'(?:"(?:\\"|[^"\r\n])+"|[^",\[\]\r\n]+)'
-_KEY_PATTERNS = {pattern: re.compile(re.escape(pattern).replace(r"\*", _ARGUMENT)) for pattern in METRIC_PATTERNS}
+_PATTERNS_BY_NAME: dict[str, list[tuple[str, re.Pattern[str]]]] = {}
+for _pattern in METRIC_PATTERNS:
+    _name = _pattern.partition("[")[0]
+    _matcher = re.compile(re.escape(_pattern).replace(r"\*", _ARGUMENT))
+    _PATTERNS_BY_NAME.setdefault(_name, []).append((_pattern, _matcher))
 
 
 def metric_family(key: str) -> str | None:
-    return next((pattern for pattern, matcher in _KEY_PATTERNS.items() if matcher.fullmatch(key)), None)
+    for pattern, matcher in _PATTERNS_BY_NAME.get(key.partition("[")[0], ()):
+        if matcher.fullmatch(key):
+            return pattern
+    return None

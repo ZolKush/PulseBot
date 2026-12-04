@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal, TypedDict
+from typing import Literal, TypedDict
 
 TicketStatus = Literal["open", "in_progress", "closed"]
 TicketUrgency = Literal["p1", "p2", "p3"]
@@ -49,28 +49,3 @@ class Ticket(TypedDict, total=False):
     closed_by_signature_version: int | None
     user_reply_allowed: bool
     messages: list[TicketMessage]
-
-
-class TicketKeys:
-    ID = "id"
-    STATUS = "status"
-    SUBJECT = "subject"
-    URGENCY = "urgency"
-    USER_ID = "user_id"
-    USER_NAME = "user_name"
-    USER_USERNAME = "user_username"
-    ASSIGNEE_ID = "assignee_id"
-    ASSIGNEE_NAME = "assignee_name"
-    CREATED_AT = "created_at"
-    UPDATED_AT = "updated_at"
-    CLOSED_AT = "closed_at"
-    CLOSED_BY_ID = "closed_by_id"
-    CLOSED_BY_NAME = "closed_by_name"
-    USER_REPLY_ALLOWED = "user_reply_allowed"
-    MESSAGES = "messages"
-
-
-def coerce_ticket(raw: dict[str, Any] | None) -> Ticket:
-    if not isinstance(raw, dict):
-        return Ticket()
-    return raw  # type: ignore[return-value]
