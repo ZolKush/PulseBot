@@ -6,7 +6,7 @@
 
 1. Проверьте согласованную версию панели в её интерфейсе. В **Remnawave Settings → API Tokens** создайте отдельный токен ZeroNet. На этапе проверки достаточно четырёх разрешений чтения в таблице. Для применения Dry Run требуется также `users:update`. Для автоматических покупок и выдачи по шаблону добавьте `users:create`. Задайте срок действия токена и передайте его боту через файл секретов. [Меню токенов RemnaWave](https://docs.rw/install/subscription-page/separate-server/) · [Разрешения API 3.4.11](https://github.com/remnawave/backend/tree/3.4.11/libs/contract/commands)
 2. Используйте приватный HTTPS origin панели через Tailscale. Разрешите в правилах tailnet доступ от узла ZeroNet до HTTPS-адреса панели. Подойдёт имеющийся HTTPS-прокси на интерфейсе Tailscale или Tailscale Serve перед приватным входом прокси. DNS-имя должно совпадать с сертификатом. Проверьте разрешение имени и маршрут из контейнера бота. Если Docker bridge их не видит, используйте согласованный с владельцем доступ к DNS и маршруту tailnet для контейнера. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) · [HTTPS в tailnet](https://tailscale.com/docs/how-to/set-up-https-certificates)
-3. Задайте полный origin `https://<ваш-узел>` без `/api` в `REMNAWAVE_BASE_URL`. Направьте `/api/users` и `/api/hwid/devices/<id>` с приватного origin на REST API RemnaWave. Прокси должен передавать `Authorization` и сохранять ожидаемую панелью схему HTTPS. Для совместимого приватного входа достаточно `Authorization: Bearer`; если существующий публичный прокси требует собственный ключ, настройте отдельный маршрут внутри tailnet. [Рекомендации RemnaWave по REST-подключению](https://docs.rw/sdk/typescript-sdk/)
+3. Задайте полный origin `https://<ваш-узел>` без `/api` в `REMNAWAVE_BASE_URL`. Направьте `/api/users` и `/api/hwid/devices/<id>` с приватного origin на REST API RemnaWave. Для отображения глобального лимита HWID разрешите также `GET /api/subscription-settings`. Прокси должен передавать `Authorization` и сохранять ожидаемую панелью схему HTTPS. Для совместимого приватного входа достаточно `Authorization: Bearer`. Если существующий публичный прокси требует собственный ключ, настройте отдельный маршрут внутри tailnet. [Рекомендации RemnaWave по REST-подключению](https://docs.rw/sdk/typescript-sdk/)
 4. Выполните preflight в окружении бота. В Docker это `docker compose run --rm --no-deps maintbot python -m app.config_check`. Для прямого Linux-запуска используйте `python -m app.config_check` от пользователя службы. Запустите обновлённый экземпляр с `REMNAWAVE_ENABLED=false`. В личном чате владельца откройте «Администрирование → RemnaWave → Проверить API». Эта кнопка проверяет REST из процесса бота. При пустой панели успешно проверить можно только чтение списка.
 
 | Метод | Разрешение | Что используется |
@@ -15,6 +15,7 @@
 | `GET /api/users/{userId}` | `users:by-id` | Подтверждение состояния конкретного аккаунта по числовому ID |
 | `GET /api/users/by-username/{username}` | `users:by-username` | Восстановление результата создания по имени конкретной операции |
 | `GET /api/hwid/devices/{userId}` | `hwid-user-devices:list-by-user` | Только `response.total` |
+| `GET /api/subscription-settings` | `subscription-settings:get` | Необязательное чтение `response.hwidSettings.enabled` и `fallbackDeviceLimit` для отображения наследуемого лимита |
 | `POST /api/users` | `users:create` | Выдача аккаунта по одному техническому шаблону |
 | `PATCH /api/users` | `users:update` | Абсолютный `expireAt` после оплаты или `telegramId` при привязке |
 
@@ -45,11 +46,13 @@
 | --- | --- |
 | `traffic_limit_bytes` | Лимит в байтах. `0` задаёт безлимит |
 | `traffic_limit_strategy` | `NO_RESET`, `DAY`, `WEEK`, `MONTH` или `MONTH_ROLLING` |
-| `hwid_device_limit` | Лимит зарегистрированных устройств. `0` отключает лимит для аккаунта |
+| `hwid_device_limit` | `null` или отсутствие поля — наследование настроек панели. `0` отключает HWID-лимит для аккаунта. Положительное целое задаёт индивидуальный лимит |
 | `internal_squads` | Непустой список UUID существующих внутренних сквадов |
 | `external_squad` | UUID существующего внешнего сквада или `null` |
 
-При создании бот добавляет стабильный допустимый `username`, Telegram ID и рассчитанную дату. RemnaWave выдаёт постоянный ID, shortUuid, ссылку и реквизиты подключения. Синхронизация учитывает пользовательские лимиты, заданные в панели. Если `hwidDeviceLimit=null`, карточка указывает, что действует настройка панели. Число зарегистрированных устройств берётся из REST и обозначается отдельно от статуса подключения. [Создание пользователя](https://github.com/remnawave/backend/blob/3.4.11/libs/contract/commands/users/create-user.command.ts) · [Лимиты HWID](https://docs.rw/features/hwid-device-limit/)
+При создании бот добавляет стабильный допустимый `username`, Telegram ID и рассчитанную дату. Для наследования он опускает `hwidDeviceLimit` в POST, поскольку контракт допускает отсутствие поля и принимает только целое число при его передаче. Явные `0` и положительные числа передаются как есть. Синхронизация читает лимиты существующих аккаунтов из панели, а продление передаёт только новый срок. [Контракт создания пользователя](https://github.com/remnawave/backend/blob/3.4.11/libs/contract/commands/users/create-user.command.ts)
+
+При `hwidDeviceLimit=null` карточка показывает наследование. Один раз за полную синхронизацию бот читает глобальные настройки, чтобы показать число из `fallbackDeviceLimit` или сообщить, что глобальная проверка HWID выключена. При недоступном значении остаётся подпись «по настройкам панели». Для чтения глобального числа достаточно разрешения `subscription-settings:get`. Глобальное значение в карточке относится к настройкам панели. Для клиента с переопределением HWID во внешнем скваде применяется конфигурация сквада. Число зарегистрированных устройств отображается отдельно. [Контракт чтения настроек](https://github.com/remnawave/backend/blob/3.4.11/libs/contract/commands/subscription-settings/get-subscription-settings.command.ts) · [Расчёт лимита в панели](https://github.com/remnawave/backend/blob/3.4.11/src/modules/subscription/subscription.service.ts)
 
 ## Первичная сверка и применение
 

@@ -238,16 +238,18 @@ class OperationWorker:
         template = self.template
         if template is None:
             raise BindingConflict("template_missing")
-        return {
+        body: CreateUser = {
             "username": username,
             "telegramId": uid,
             "expireAt": utc_iso(target),
             "trafficLimitBytes": template.traffic_limit_bytes,
             "trafficLimitStrategy": template.traffic_limit_strategy,
-            "hwidDeviceLimit": template.hwid_device_limit,
             "activeInternalSquads": [str(UUID(value)) for value in template.internal_squads],
             "externalSquadUuid": str(UUID(template.external_squad)) if template.external_squad else None,
         }
+        if template.hwid_device_limit is not None:
+            body["hwidDeviceLimit"] = template.hwid_device_limit
+        return body
 
     async def _publish(
         self, request: dict[str, Any], old: dict[str, Any], user: PanelUser, *, actor_id: int | None = None

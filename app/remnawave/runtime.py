@@ -40,6 +40,7 @@ class Integration:
 
     async def start(self) -> None:
         availability.ready = False
+        availability.global_hwid = None
         if not self.enabled:
             return
         try:
@@ -68,6 +69,7 @@ class Integration:
             return
         self._closed = True
         availability.ready = False
+        availability.global_hwid = None
         try:
             if self.webhook:
                 await self.webhook.close()

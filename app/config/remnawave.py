@@ -15,7 +15,7 @@ class RemnaWaveTemplate(BaseModel):
 
     traffic_limit_bytes: int = Field(ge=0, le=2**53 - 1)
     traffic_limit_strategy: TrafficStrategy
-    hwid_device_limit: int = Field(ge=0, le=2**31 - 1)
+    hwid_device_limit: int | None = Field(default=None, ge=0, le=2**31 - 1)
     internal_squads: list[str] = Field(min_length=1)
     external_squad: str | None = None
 

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import SETTINGS
-from .models import PanelUser, utc_iso
+from .models import HwidSettings, PanelUser, utc_iso
 
 UNAVAILABLE_TEXT = "Операции с подпиской временно недоступны. Поддержка доступна из главного меню."
 
@@ -19,6 +19,7 @@ class Availability:
     def __init__(self) -> None:
         self.ready = False
         self.checked_at = 0.0
+        self.global_hwid: tuple[str, HwidSettings] | None = None
 
     def is_fresh(self) -> bool:
         return self.ready and time.monotonic() - self.checked_at <= SETTINGS.REMNAWAVE_SYNC_INTERVAL * 2

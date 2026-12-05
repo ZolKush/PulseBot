@@ -22,6 +22,19 @@ def _traffic(value: object, *, limit: bool = False) -> str:
     return "—"
 
 
+def _hwid_limit(cache: dict[str, Any]) -> str:
+    limit = cache.get("hwid_limit")
+    if limit is not None:
+        return "без лимита" if limit == 0 else str(limit)
+    global_hwid = availability.global_hwid
+    if global_hwid is None or global_hwid[0] != cache.get("source"):
+        return "по настройкам панели"
+    settings = global_hwid[1]
+    if not settings.enabled:
+        return "по настройкам панели (глобальная проверка HWID выключена)"
+    return f"по настройкам панели (глобальный лимит {settings.fallback_device_limit})"
+
+
 def subscription_details(meta: dict[str, Any]) -> list[str]:
     if not managed(meta):
         return []
@@ -35,14 +48,12 @@ def subscription_details(meta: dict[str, Any]) -> list[str]:
     }.get(panel_status(meta), "состояние уточняется")
     if issue:
         status = "аккаунт удалён в панели" if issue == "deleted" else "состояние уточняется"
-    hwid = cache.get("hwid_limit")
-    hwid_label = "по настройкам панели" if hwid is None else ("без лимита" if hwid == 0 else str(hwid))
     lines = [
         f"• Аккаунт подписки: <code>{html_escape(meta.get('subscription_name') or '—')}</code>",
         f"• Состояние подписки: <b>{status}</b>",
         f"• Трафик: <b>{_traffic(cache.get('traffic_used'))} / {_traffic(cache.get('traffic_limit'), limit=True)}</b>",
         f"• Зарегистрировано устройств: <b>{html_escape(str(cache.get('hwid_count', '—')))}</b> · "
-        f"лимит: <b>{html_escape(hwid_label)}</b>",
+        f"лимит: <b>{html_escape(_hwid_limit(cache))}</b>",
     ]
     if not availability.is_fresh() or issue:
         lines.append("Показаны последние сохранённые сведения.")

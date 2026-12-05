@@ -71,6 +71,7 @@ class MockPanel:
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.writes: list[tuple[str, dict[str, Any]]] = []
         self.device_counts: dict[int, int] = {}
+        self.hwid_settings: dict[str, Any] | None = None
         self.offline = False
         self.lose_response = False
         self.after_write_status: int | None = None
@@ -130,6 +131,8 @@ class MockPanel:
                     "devices": [{"hwid": "synthetic-private-hardware-id"}],
                 }
             )
+        if path == "/api/subscription-settings":
+            return self.ok({"hwidSettings": self.hwid_settings, "responseRules": "irrelevant-settings"})
         if path.startswith("/api/users/by-username/"):
             username = path.rsplit("/", 1)[-1]
             row = next((user for user in self.users.values() if user["username"] == username), None)
@@ -155,6 +158,9 @@ class MockPanel:
                 return httpx.Response(409, json={"errorCode": "duplicate"})
             uid = max(self.users, default=0) + 1
             row = panel_user(uid, body["telegramId"], name=body["username"], short=f"mockNewLink{uid}")
+            row["hwidDeviceLimit"] = None
+            if "hwidDeviceLimit" in body and body["hwidDeviceLimit"] is None:
+                return httpx.Response(400)
             row.update(body)
             self.users[uid] = row
         if self.lose_response:

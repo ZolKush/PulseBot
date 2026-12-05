@@ -14,7 +14,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import ValidationError
 
-from .models import APIModel, CreateUser, DeviceTotal, PanelUser, UsersPage, utc_iso
+from .models import APIModel, CreateUser, DeviceTotal, HwidSettings, PanelUser, SubscriptionSettings, UsersPage, utc_iso
 
 PAGE_SIZE = 250
 _MAX_PAGES = 4000
@@ -189,6 +189,12 @@ class PanelClient:
         if result is None:
             raise PanelError("invalid_response")
         return result.total
+
+    async def get_hwid_settings(self) -> HwidSettings | None:
+        result = await self._fetch("GET", "/api/subscription-settings", SubscriptionSettings)
+        if result is None:
+            raise PanelError("invalid_response")
+        return result.hwid_settings
 
     async def create(self, body: CreateUser) -> PanelUser:
         result = await self._fetch("POST", "/api/users", PanelUser, body=body)

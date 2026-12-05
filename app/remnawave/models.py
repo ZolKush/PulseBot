@@ -8,6 +8,7 @@ from typing import Literal, TypedDict
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing_extensions import NotRequired
 
 from ..config.remnawave import TrafficStrategy
 
@@ -107,12 +108,21 @@ class DeviceTotal(APIModel):
     total: int = Field(ge=0)
 
 
+class HwidSettings(APIModel):
+    enabled: bool
+    fallback_device_limit: int = Field(alias="fallbackDeviceLimit", ge=0)
+
+
+class SubscriptionSettings(APIModel):
+    hwid_settings: HwidSettings | None = Field(alias="hwidSettings")
+
+
 class CreateUser(TypedDict):
     username: str
     telegramId: int
     expireAt: str
     trafficLimitBytes: int
     trafficLimitStrategy: TrafficStrategy
-    hwidDeviceLimit: int
+    hwidDeviceLimit: NotRequired[int]
     activeInternalSquads: list[str]
     externalSquadUuid: str | None

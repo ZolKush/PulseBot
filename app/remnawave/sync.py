@@ -60,6 +60,12 @@ class Synchronizer:
             await self.failed(error)
             raise
 
+        try:
+            hwid_settings = await self.client.get_hwid_settings()
+        except PanelError as error:
+            logger.debug("RemnaWave global HWID settings unavailable: %s", error.code)
+            hwid_settings = None
+
         duplicates = Counter(user.telegram_id for user in inventory.values() if user.telegram_id)
         short_ids = Counter(user.short_uuid for user in inventory.values())
 
@@ -103,6 +109,7 @@ class Synchronizer:
         self.failures = 0
         self.recheck_at = 0
         availability.checked_at = time.monotonic()
+        availability.global_hwid = (self.client.source, hwid_settings) if hwid_settings is not None else None
         logger.info(
             "RemnaWave synchronization completed: %s changed, %s linked, %s unlinked",
             changes,
