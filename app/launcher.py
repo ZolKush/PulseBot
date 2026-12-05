@@ -9,6 +9,7 @@ from .config import (
     LOG_JSON,
     LOG_LEVEL,
     OWNER_PASSWORD,
+    SECRETS,
     TURNSTILE_SECRET_KEY,
     ZABBIX_API_TOKEN,
 )
@@ -21,7 +22,15 @@ def main() -> None:
         level=LOG_LEVEL,
         use_json=LOG_JSON,
         force=True,
-        secrets=(BOT_TOKEN, ADMIN_PASSWORD, OWNER_PASSWORD, ZABBIX_API_TOKEN, TURNSTILE_SECRET_KEY),
+        secrets=(
+            BOT_TOKEN,
+            ADMIN_PASSWORD,
+            OWNER_PASSWORD,
+            ZABBIX_API_TOKEN,
+            TURNSTILE_SECRET_KEY,
+            SECRETS.REMNAWAVE_API_TOKEN,
+            SECRETS.REMNAWAVE_WEBHOOK_SECRET,
+        ),
     )
     lock = SingleInstanceLock(INSTANCE_LOCK_PATH)
     try:

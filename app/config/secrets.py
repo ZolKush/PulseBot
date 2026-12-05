@@ -6,7 +6,15 @@ from pathlib import Path
 from dotenv.parser import parse_stream
 from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator, model_validator
 
-_SECRET_KEYS = ("BOT_TOKEN", "ADMIN_PASSWORD", "OWNER_PASSWORD", "ZABBIX_API_TOKEN", "TURNSTILE_SECRET_KEY")
+_SECRET_KEYS = (
+    "BOT_TOKEN",
+    "ADMIN_PASSWORD",
+    "OWNER_PASSWORD",
+    "ZABBIX_API_TOKEN",
+    "TURNSTILE_SECRET_KEY",
+    "REMNAWAVE_API_TOKEN",
+    "REMNAWAVE_WEBHOOK_SECRET",
+)
 
 
 class SecretSettings(BaseModel):
@@ -17,6 +25,15 @@ class SecretSettings(BaseModel):
     OWNER_PASSWORD: str
     ZABBIX_API_TOKEN: str
     TURNSTILE_SECRET_KEY: str = ""
+    REMNAWAVE_API_TOKEN: str = ""
+    REMNAWAVE_WEBHOOK_SECRET: str = ""
+
+    @field_validator("REMNAWAVE_API_TOKEN", "REMNAWAVE_WEBHOOK_SECRET")
+    @classmethod
+    def _ascii_secret(cls, value: str) -> str:
+        if any(not 33 <= ord(char) <= 126 for char in value):
+            raise ValueError("invalid secret characters")
+        return value
 
     @field_validator("BOT_TOKEN", "ZABBIX_API_TOKEN", mode="before")
     @classmethod

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ...messaging.outbox import message_payload
+from ...remnawave.account_state import managed
 from ...storage import (
     UserData,
     append_audit_entry,
@@ -20,6 +21,7 @@ from ...subscriptions.connections import (
     CONNECTION_URL_KEY,
     connection_outbox_payload,
 )
+from ...subscriptions.requests.state import activation_in_progress
 
 AccessUpdateOutcome = Literal["missing", "admin", "invalid", "already", "updated"]
 
@@ -165,7 +167,9 @@ async def assign_connection(
 ) -> dict[str, Any] | None:
     def apply(data: UserData) -> dict[str, Any] | None:
         current = data.authorized_users.get(str(target_user_id))
-        if not isinstance(current, dict):
+        if not isinstance(current, dict) or managed(current):
+            return None
+        if activation_in_progress(data.service_requests, target_user_id):
             return None
         updated = dict(current)
         updated[CONNECTION_URL_KEY] = connection_url

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from telegram import Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, TypeHandler
 
@@ -27,6 +29,8 @@ from ..maintenance.scheduling import (
     maint_sched_cancel_confirm_cb,
 )
 from ..monitoring.status.handlers import cmd_health
+from ..remnawave.administration import Administration
+from ..remnawave.handlers import CALLBACK, remnawave_callback, remnawave_command
 from ..subscriptions.connections import connection_show_cb, subscription_show
 from ..subscriptions.requests.admin_listing import (
     product_request_view_cb,
@@ -200,11 +204,18 @@ def _register_menu_routes(application: Application) -> None:
 
 def register_routes(
     application: Application,
+    *,
+    remnawave_admin: Administration | None = None,
 ) -> list[NavigableConversationHandler]:
     """Register group-zero feature routes and return persistent conversations."""
     conversations: list[NavigableConversationHandler] = []
     _register_access_routes(application)
     _register_administration_routes(application, conversations)
+    if remnawave_admin is not None:
+        application.add_handler(CommandHandler("remnawave", partial(remnawave_command, admin=remnawave_admin)))
+        application.add_handler(
+            CallbackQueryHandler(partial(remnawave_callback, admin=remnawave_admin), pattern=CALLBACK, block=False)
+        )
     _register_profile_routes(application, conversations)
     _register_product_routes(application, conversations)
     _register_maintenance_routes(application, conversations)

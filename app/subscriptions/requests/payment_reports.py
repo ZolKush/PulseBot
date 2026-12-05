@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,6 +11,7 @@ from telegram.ext import ContextTypes
 from ...bot.guards import require_auth
 from ...messaging.review_refs import review_completion
 from ...messaging.review_sync import sync_service_review_messages
+from ...remnawave.account_state import UNAVAILABLE_TEXT, renewal_due, user_changes_available, uses_panel
 from ...runtime.logging import logger
 from ...storage import UserData, update_user_data
 from . import state
@@ -124,8 +124,11 @@ async def renewal_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     if actor.get("service_tier") != "subscriber" or not actor.get("is_paid"):
         await query.edit_message_text("Продление недоступно для текущего уровня доступа.")
         return
+    if not user_changes_available(actor):
+        await query.edit_message_text(UNAVAILABLE_TEXT)
+        return
     actor_end = state.parse_datetime(actor.get("subscription_end_at"))
-    if actor_end is None or not (timedelta(0) <= actor_end - state.now() <= timedelta(days=3)):
+    if not renewal_due(actor, actor_end, state.now()):
         await query.edit_message_text("Сообщить о продлении можно начиная за 3 дня до окончания доступа.")
         return
 
@@ -133,8 +136,10 @@ async def renewal_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
         current = config.authorized_users.get(str(user_id))
         if not isinstance(current, dict) or current.get("service_tier") != "subscriber" or not current.get("is_paid"):
             return "denied", None
+        if not user_changes_available(current):
+            return "panel_unavailable", None
         current_end = state.parse_datetime(current.get("subscription_end_at"))
-        if current_end is None or not (timedelta(0) <= current_end - state.now() <= timedelta(days=3)):
+        if not renewal_due(current, current_end, state.now()):
             return "not_due", None
         existing = find_active_request(config, user_id=user_id, kind="renewal")
         if existing:
@@ -143,15 +148,18 @@ async def renewal_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
             config.product_settings,
             after=current_end or state.now(),
         )
-        if target is None or not payment_profile_ready(config.product_settings):
+        panel = uses_panel(current)
+        if (target is None and not panel) or not payment_profile_ready(config.product_settings):
             return "not_configured", None
         request = create_request(
             config,
             kind="renewal",
             user_id=user_id,
             status="payment_reported",
-            target_end_at=target.isoformat(),
+            target_end_at=target.isoformat() if target and not panel else None,
         )
+        if panel:
+            request["remnawave_period"] = True
         request_id = int(request["id"])
         owner = owner_meta_from_config(config)
         if owner:
@@ -188,6 +196,7 @@ async def renewal_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
         "not_configured": "Следующий платёжный период или реквизиты ещё не настроены. Создайте тикет.",
         "not_due": "Сообщить о продлении можно начиная за 3 дня до окончания доступа.",
         "denied": "Продление недоступно для текущего уровня доступа.",
+        "panel_unavailable": UNAVAILABLE_TEXT,
     }
     await query.edit_message_text(
         texts[outcome],

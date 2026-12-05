@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .locations import ROOT_DIR
+from .remnawave import RemnaWaveTemplate
 
 
 class SettingsFields(BaseModel):
@@ -25,6 +26,15 @@ class SettingsFields(BaseModel):
     CAPTCHA_BIND_HOST: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # nosec B104
     CAPTCHA_PORT: int = Field(default=8094, ge=1, le=65535)
     TURNSTILE_SITE_KEY: str = Field(default="", pattern=r"^[a-zA-Z0-9_-]{0,128}$")
+
+    REMNAWAVE_ENABLED: bool = False
+    REMNAWAVE_BASE_URL: str = ""
+    REMNAWAVE_SYNC_INTERVAL: int = Field(default=300, ge=300, le=3600)
+    REMNAWAVE_REQUEST_TIMEOUT: int = Field(default=10, ge=1, le=60)
+    REMNAWAVE_TEMPLATE: RemnaWaveTemplate | None = None
+    REMNAWAVE_WEBHOOK_ENABLED: bool = False
+    REMNAWAVE_WEBHOOK_BIND_HOST: Literal["127.0.0.1", "0.0.0.0"] = "127.0.0.1"  # nosec B104
+    REMNAWAVE_WEBHOOK_PORT: int = Field(default=8095, ge=1, le=65535)
 
     MAINT_RESTART_NOTIFY_DELAY_SEC: int = 2
     MAINT_RESTART_REMINDER_INTERVAL_SEC: int = 1800

@@ -25,6 +25,7 @@ _NAVIGATION_COMMANDS = frozenset(
         "owner",
         "health",
         "subscription",
+        "remnawave",
         "users",
         "ticket",
         "maint",

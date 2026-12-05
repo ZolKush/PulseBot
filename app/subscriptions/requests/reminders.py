@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from datetime import timedelta
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -11,6 +10,7 @@ from telegram.ext import ContextTypes
 
 from ...bot.guards import require_admin
 from ...bot.ui import clip_html, html_escape, ui_ok_text, ui_warn_text
+from ...remnawave.account_state import renewal_due, user_changes_available, uses_panel
 from ...storage import UserData, append_audit_entry, update_user_data
 from ...users.staff import (
     is_lead_or_owner_meta,
@@ -31,8 +31,9 @@ def manual_reminder_text(
 ) -> str:
     end = state.parse_datetime(meta.get("subscription_end_at"))
     target = payment_target(settings, after=end or state.now())
-    can_report_payment = bool(
-        end and timedelta(0) <= end - state.now() <= timedelta(days=3) and target and payment_profile_ready(settings)
+    panel = uses_panel(meta)
+    can_report_payment = renewal_due(meta, end, state.now()) and bool(
+        (target or panel) and payment_profile_ready(settings)
     )
     lines = [
         "✉️ <b>Персональное напоминание об оплате</b>",
@@ -41,11 +42,14 @@ def manual_reminder_text(
         "",
         (f"Текущий доступ до: <code>{html_escape(state.datetime_text(meta.get('subscription_end_at')))}</code>"),
     ]
-    if target:
+    if target and not panel:
         lines.append(f"Следующий период до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>")
     if payment_profile_ready(settings):
         requisites = render_payment_template(
-            settings, access_until=target, amount_rub=subscription_price(settings, meta)
+            settings,
+            access_until=target,
+            amount_rub=subscription_price(settings, meta),
+            access_label="по истечении продлённого срока" if panel else None,
         )
         lines.extend(["", clip_html(requisites, limit=2600)])
     if can_report_payment:
@@ -75,13 +79,18 @@ def queue_manual_reminders(
     for user_id in sorted(set(target_ids)):
         current = config.authorized_users.get(str(user_id))
         end = state.parse_datetime(current.get("subscription_end_at")) if isinstance(current, dict) else None
-        if not isinstance(current, dict) or not is_eligible_paid_subscriber(current) or end is None:
+        if (
+            not isinstance(current, dict)
+            or not is_eligible_paid_subscriber(current)
+            or end is None
+            or not user_changes_available(current)
+        ):
             skipped += 1
             continue
         can_report_payment = bool(
-            timedelta(0) <= end - state.now() <= timedelta(days=3)
+            renewal_due(current, end, state.now())
             and payment_profile_ready(config.product_settings)
-            and payment_target(config.product_settings, after=end)
+            and (uses_panel(current) or payment_target(config.product_settings, after=end))
         )
         markup = [[{"text": "🎫 Создать тикет", "callback_data": "menu:ticket"}]]
         if can_report_payment:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import html
 import logging
 import time
@@ -15,6 +14,7 @@ from urllib.parse import urlsplit
 import h11
 import httpx
 
+from ..runtime.http_listener import HTTPListener, Response
 from .verification import VerificationError, verify
 
 _LOG = logging.getLogger(__name__)
@@ -26,31 +26,9 @@ _CSP = (
     "connect-src 'self' https://challenges.cloudflare.com; base-uri 'none'; form-action 'none'; "
     "frame-ancestors https://web.telegram.org https://*.web.telegram.org"
 )
-Response = tuple[int, bytes, bytes]
 
 
-async def _read_request(reader: asyncio.StreamReader, protocol: h11.Connection) -> tuple[h11.Request, bytes]:
-    request = None
-    body = bytearray()
-    while True:
-        event = protocol.next_event()
-        if event is h11.NEED_DATA:
-            protocol.receive_data(await reader.read(4096))
-        elif isinstance(event, h11.Request):
-            request = event
-            if len(request.target) > 1024:
-                raise VerificationError(414)
-        elif isinstance(event, h11.Data):
-            if len(body) + len(event.data) > _BODY_LIMIT:
-                raise VerificationError(413)
-            body.extend(event.data)
-        elif isinstance(event, h11.EndOfMessage) and request is not None:
-            return request, bytes(body)
-        else:
-            raise VerificationError(400)
-
-
-class CaptchaServer:
+class CaptchaServer(HTTPListener):
     def __init__(
         self,
         *,
@@ -61,14 +39,13 @@ class CaptchaServer:
         on_verified: Callable[[int], Awaitable[None]],
         transport: httpx.AsyncBaseTransport | None = None,
     ):
+        super().__init__(self._route, body_limit=_BODY_LIMIT, headers=((b"content-security-policy", _CSP.encode()),))
         self._origin = url.rstrip("/")
         self._hostname = urlsplit(url).hostname or ""
         self._bot_token = bot_token
         self._secret = secret_key
         self._on_verified = on_verified
         self._http = httpx.AsyncClient(timeout=6, trust_env=False, transport=transport)
-        self._listener: asyncio.AbstractServer | None = None
-        self._active: set[asyncio.Task] = set()
         self._recent: deque[float] = deque()
         page = (_ASSETS / "index.html").read_text(encoding="utf-8")
         self._assets = {
@@ -79,68 +56,16 @@ class CaptchaServer:
 
     async def start(self, host: str, port: int) -> None:
         try:
-            self._listener = await asyncio.start_server(self._accept, host, port, limit=16384)
+            await super().start(host, port)
         except BaseException:
             await self._http.aclose()
             raise
 
-    def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if self._listener is None or len(self._active) >= 64:
-            writer.close()
-            return
-        task = asyncio.create_task(self._serve(reader, writer))
-        self._active.add(task)
-        task.add_done_callback(self._active.discard)
-
     async def close(self) -> None:
-        listener, self._listener = self._listener, None
-        if listener is not None:
-            listener.close()
-        tasks = tuple(self._active)
-        if tasks:
-            _, pending = await asyncio.wait(tasks, timeout=3)
-            for task in pending:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-        if listener is not None:
-            await listener.wait_closed()
-        await self._http.aclose()
-
-    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        protocol = h11.Connection(h11.SERVER, max_incomplete_event_size=8192)
-        request = None
         try:
-            try:
-                request, body = await asyncio.wait_for(_read_request(reader, protocol), timeout=8)
-                status, mime, content = await self._route(request, body)
-            except VerificationError as exc:
-                status, mime, content = exc.status, b"application/json", b"{}"
-            except (h11.RemoteProtocolError, asyncio.TimeoutError, ConnectionError):
-                status, mime, content = 400, b"application/json", b"{}"
-            except Exception:
-                # Request and exception text can contain signed Telegram data.
-                _LOG.error("Captcha request failed")
-                status, mime, content = 503, b"application/json", b"{}"
-            headers = [
-                (b"content-type", mime),
-                (b"content-length", str(len(content)).encode()),
-                (b"connection", b"close"),
-                (b"cache-control", b"no-store"),
-                (b"referrer-policy", b"strict-origin"),
-                (b"x-content-type-options", b"nosniff"),
-                (b"content-security-policy", _CSP.encode()),
-            ]
-            writer.write(protocol.send(h11.Response(status_code=status, headers=headers)))
-            if request is None or request.method != b"HEAD":
-                writer.write(protocol.send(h11.Data(data=content)))
-            writer.write(protocol.send(h11.EndOfMessage()))
-            await asyncio.wait_for(writer.drain(), timeout=2)
-        except (h11.ProtocolError, ConnectionError, asyncio.TimeoutError):
-            pass
+            await super().close()
         finally:
-            writer.close()
-            with contextlib.suppress(OSError):
-                await writer.wait_closed()
+            await self._http.aclose()
 
     async def _route(self, request: h11.Request, body: bytes) -> Response:
         path = request.target.partition(b"?")[0]

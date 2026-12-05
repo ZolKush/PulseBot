@@ -11,13 +11,14 @@ from ..users.validation import normalize_email
 ACCESS_STATES = {"pending", "approved", "blocked", "logged_out", "rejected"}
 SERVICE_TIERS = {"basic", "subscriber", "unlimited_trial"}
 ADMIN_LEVELS = {"admin", "owner"}
-SERVICE_REQUEST_KINDS = {"trial", "purchase", "renewal"}
+SERVICE_REQUEST_KINDS = {"trial", "purchase", "renewal", "remnawave_setup"}
 SERVICE_REQUEST_STATUSES = {
     "pending",
     "claimed",
     "awaiting_link",
     "requisites_sent",
     "payment_reported",
+    "activation_pending",
     "approved",
     "rejected",
     "cancelled",

@@ -34,6 +34,8 @@ from ..config import (
 from ..messaging.message_cleanup import MessageCleanupStats, MessageTracker, TrackingExtBot
 from ..messaging.review_navigation import retire_review_card_for_navigation
 from ..persistence.sqlite_schema import DATABASE_FILENAME
+from ..remnawave.administration import Administration
+from ..remnawave.runtime import configured_integration
 from ..runtime.lock import ALREADY_RUNNING_EXIT_CODE, InstanceAlreadyRunning, SingleInstanceLock
 from ..subscriptions.requests.flow_cleanup import abandon_product_flow
 from .conversations import reset_navigation_state
@@ -76,6 +78,8 @@ def build_application() -> Application:
         retention=timedelta(hours=NAVIGATION_RETENTION_HOURS),
     )
     bot = TrackingExtBot(BOT_TOKEN, message_tracker=message_tracker)
+    integration = configured_integration()
+    remnawave_admin = Administration(integration) if integration else None
     captcha = None
     if CAPTCHA_ENABLED:
         captcha = CaptchaServer(
@@ -90,6 +94,8 @@ def build_application() -> Application:
         message_tracker.bind(application.bot_data)
         if captcha is not None:
             await captcha.start(CAPTCHA_BIND_HOST, CAPTCHA_PORT)
+        if integration is not None:
+            await integration.start()
         if not NAVIGATION_CLEANUP_ENABLED:
             return
         try:
@@ -102,11 +108,15 @@ def build_application() -> Application:
         else:
             _log_message_cleanup(stats, reason="startup")
 
-    async def stop_captcha(application: Application) -> None:
+    async def stop_listeners(application: Application) -> None:
         nonlocal captcha
-        if captcha is not None:
-            await captcha.close()
-            captcha = None
+        try:
+            if captcha is not None:
+                await captcha.close()
+                captcha = None
+        finally:
+            if integration is not None:
+                await integration.close()
 
     async def message_cleanup_job(context) -> None:
         try:
@@ -125,16 +135,16 @@ def build_application() -> Application:
         .job_queue(ManagedJobQueue())
         .persistence(build_sqlite_persistence(Path(DATA_DIR) / DATABASE_FILENAME))
         .post_init(post_init)
-        .post_stop(stop_captcha)
-        .post_shutdown(stop_captcha)
+        .post_stop(stop_listeners)
+        .post_shutdown(stop_listeners)
         .build()
     )
 
     # Exact easter eggs precede conversations so an active text-input state
     # cannot reinterpret the trigger as business data.
     application.add_handler(MessageHandler(RANEPA_TEXT, ranepa_easter_egg))
-    conversations = register_routes(application)
-    register_jobs(application, message_cleanup_job=message_cleanup_job)
+    conversations = register_routes(application, remnawave_admin=remnawave_admin)
+    register_jobs(application, message_cleanup_job=message_cleanup_job, integration=integration)
 
     navigation_callbacks = [handler for handler in application.handlers[0] if isinstance(handler, CallbackQueryHandler)]
 

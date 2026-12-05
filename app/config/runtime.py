@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 # Public settings are re-exported through app.config.
+import re
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -11,6 +12,10 @@ from .secrets import load_required_secrets
 
 SETTINGS: AppSettings = load_app_settings(BOT_CONFIG_FILE)
 SECRETS = load_required_secrets(SECRETS_ENV_FILE)
+if SETTINGS.REMNAWAVE_BASE_URL and not SECRETS.REMNAWAVE_API_TOKEN:
+    raise RuntimeError("Для REMNAWAVE_BASE_URL задайте REMNAWAVE_API_TOKEN")
+if SETTINGS.REMNAWAVE_WEBHOOK_ENABLED and not re.fullmatch(r"[a-zA-Z0-9]{32,}", SECRETS.REMNAWAVE_WEBHOOK_SECRET):
+    raise RuntimeError("REMNAWAVE_WEBHOOK_SECRET должен содержать не менее 32 латинских букв или цифр")
 
 BOT_TOKEN = SECRETS.BOT_TOKEN
 ADMIN_PASSWORD = SECRETS.ADMIN_PASSWORD

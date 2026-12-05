@@ -10,3 +10,9 @@ origin `CAPTCHA_URL`, and the widget's public `TURNSTILE_SITE_KEY` in JSON. Keep
 `TURNSTILE_SECRET_KEY` in the secret env file. The direct template listens on
 loopback, and the Docker template uses the container interface. See the project's
 README for the Nginx location and loopback-only Docker port mapping.
+
+For RemnaWave, start with `REMNAWAVE_ENABLED=false` and provide an HTTPS
+`REMNAWAVE_BASE_URL` and `REMNAWAVE_API_TOKEN` to enable the owner's read-only
+checks. Set the creation template before enabling automatic operations. See
+the [RemnaWave deployment guide](../../deploy/remnawave.md) for scopes, migration,
+webhook settings, and rollback.

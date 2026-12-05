@@ -11,6 +11,7 @@ from telegram.constants import ChatType
 from telegram.ext import ContextTypes, ConversationHandler
 
 from ..config import MENU_SUBSCRIPTION
+from ..remnawave.account_state import may_deliver_link
 from ..storage import authorized_users_snapshot, get_user_meta_copy
 from ..users.staff import (
     can_manage_maintenance_meta,
@@ -56,7 +57,10 @@ def is_admin(update: Update) -> bool:
 def has_subscriber_access(meta: dict[str, Any] | None) -> bool:
     if not meta:
         return False
-    return bool(meta.get("role") == "admin" or meta.get("service_tier") in {"subscriber", "unlimited_trial"})
+    return bool(
+        meta.get("role") == "admin"
+        or (meta.get("service_tier") in {"subscriber", "unlimited_trial"} and may_deliver_link(meta))
+    )
 
 
 def staff_signature(update: Update, *, allow_alias: bool = True) -> str:

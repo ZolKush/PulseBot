@@ -1,6 +1,8 @@
 """Subscription plan constants and policy helpers."""
 
+from calendar import monthrange
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 PLAN_MONTHS = 3
@@ -10,6 +12,12 @@ MAX_PRICE_RUB = 1_000_000
 DEFAULT_TRIAL_DURATION_HOURS = 24
 MAX_CUSTOM_TRIAL_DURATION_HOURS = 24 * 365
 MIN_CUSTOM_TRIAL_DURATION_HOURS = 1
+
+
+def add_calendar_months(base: datetime, months: int) -> datetime:
+    year, month = divmod(base.year * 12 + base.month - 1 + months, 12)
+    month += 1
+    return base.replace(year=year, month=month, day=min(base.day, monthrange(year, month)[1]))
 
 
 def parse_price(value: object) -> int | None:

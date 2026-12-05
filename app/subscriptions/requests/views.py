@@ -8,6 +8,7 @@ from typing import Any
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ...bot.ui import clip_html, clip_html_message, clip_text, html_escape
+from ...remnawave.queue import confirms_calendar_period
 from ...storage import get_user_meta_copy, product_settings_snapshot
 from ...users.staff import is_owner_meta, staff_internal_identity
 from ..policy import PLAN_MONTHS, parse_price, standard_price
@@ -40,6 +41,7 @@ def request_status_label(value: object) -> str:
         "awaiting_link": "ожидает ссылку",
         "requisites_sent": "реквизиты отправлены",
         "payment_reported": "пользователь сообщил об оплате",
+        "activation_pending": "оплата подтверждена, ожидается активация",
         "approved": "одобрена",
         "rejected": "отклонена",
         "cancelled": "отменена",
@@ -82,8 +84,14 @@ def request_card(request: dict[str, Any], meta: dict[str, Any]) -> str:
         lines.extend([f"• Стоимость: <b>{amount} ₽</b>", f"• Срок, мес.: <b>{months}</b>"])
         if request.get("custom_terms"):
             lines.append("• Индивидуальные условия только для этой заявки")
-    if request.get("target_end_at"):
-        lines.append(f"• Доступ до: <code>{html_escape(state.datetime_text(request.get('target_end_at')))}</code>")
+    subscription_name = meta.get("subscription_name")
+    if subscription_name:
+        lines.append(f"• Аккаунт подписки: <code>{html_escape(subscription_name)}</code>")
+    deadline = request.get("activation_end_at") or request.get("target_end_at")
+    if confirms_calendar_period(request) and not request.get("activation_end_at"):
+        lines.append("• Срок отсчитывается от активации или действующей даты окончания в панели.")
+    elif deadline:
+        lines.append(f"• Доступ до: <code>{html_escape(state.datetime_text(deadline))}</code>")
     claimed_by = int(request.get("claimed_by_id", 0) or 0)
     if claimed_by:
         claimed_meta = get_user_meta_copy(claimed_by)
@@ -221,6 +229,7 @@ def render_payment_template(
     amount_rub: int | None = None,
     period_months: int = PLAN_MONTHS,
     custom_terms: bool = False,
+    access_label: str | None = None,
 ) -> str:
     """Render a plain-text payment template with a deliberately small placeholder set."""
 
@@ -229,7 +238,7 @@ def render_payment_template(
     replacements = {
         "{amount}": str(amount_rub if amount_rub is not None else standard_price(settings)),
         "{months}": str(period_months),
-        "{access_until}": state.datetime_text(access_until),
+        "{access_until}": access_label or state.datetime_text(access_until),
     }
     for placeholder, value in replacements.items():
         rendered = rendered.replace(placeholder, value)
@@ -255,6 +264,9 @@ def payment_message(settings: dict[str, Any], request: dict[str, Any]) -> str:
         amount_rub=parse_price(request.get("amount_rub")),
         period_months=int(request.get("period_months") or PLAN_MONTHS),
         custom_terms=bool(request.get("custom_terms")),
+        access_label=(
+            "по истечении оплаченного срока, начисленного при активации" if confirms_calendar_period(request) else None
+        ),
     )
 
 

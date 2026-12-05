@@ -14,6 +14,8 @@ from ...messaging.review_sync import (
     sync_service_review_messages,
     sync_service_review_messages_for_user,
 )
+from ...remnawave.account_state import UNAVAILABLE_TEXT, uses_panel
+from ...remnawave.queue import enqueue_payment
 from ...runtime.logging import logger
 from ...storage import UserData, get_user_meta_copy, service_requests_snapshot, update_user_data
 from ...users.staff import is_admin_meta, is_owner_meta
@@ -82,6 +84,9 @@ async def complete_connection_input(
                 return code
             return "completed"
         if action == "payment_link" and request.get("kind") in {"purchase", "renewal"} and is_owner_meta(actor):
+            meta = config.authorized_users.get(str(request.get("user_id")))
+            if meta and (uses_panel(meta) or request.get("remnawave_period")):
+                return enqueue_payment(config, request, int(actor.get("user_id") or 0))
             try:
                 finalize_payment(
                     config,
@@ -147,6 +152,7 @@ async def product_text_input(
                 "exists": "Заявка уже ожидает решения.",
                 "issued": "Тестовый доступ уже выдавался ранее.",
                 "denied": "Запрос недоступен для текущего уровня.",
+                "panel_unavailable": UNAVAILABLE_TEXT,
             }[outcome],
             reply_markup=main_menu_inline_kb(update),
         )
@@ -199,6 +205,7 @@ async def product_text_input(
                 "tier_changed": "Уровень пользователя изменился; заявка отменена.",
                 "already_issued": "Тестовый доступ уже выдавался.",
                 "invalid_duration": "Некорректная длительность теста.",
+                "panel_unavailable": UNAVAILABLE_TEXT,
                 "missing": "Заявка или пользователь не найдены.",
             }.get(outcome, "Заявка не обработана."),
             reply_markup=main_menu_inline_kb(update),
@@ -235,6 +242,8 @@ async def product_text_input(
         result = await message.reply_text(
             {
                 "completed": ("✅ Ссылка сохранена, заявка завершена и уведомление поставлено в очередь."),
+                "queued": "Оплата подтверждена. Активация в RemnaWave поставлена в очередь.",
+                "panel_unavailable": UNAVAILABLE_TEXT,
                 "claimed": "Заявку уже обрабатывает другой сотрудник.",
                 "stale": "Заявка уже обработана или отменена.",
                 "invalid_target": (

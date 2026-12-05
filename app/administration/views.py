@@ -5,6 +5,7 @@ from typing import Any
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..bot.ui import html_escape
+from ..config import SETTINGS
 from ..subscriptions.policy import MAX_PRICE_RUB, PLAN_MONTHS, standard_price
 from ..subscriptions.requests.views import payment_template_from_settings
 from ..users.staff import (
@@ -76,6 +77,8 @@ def administration_markup(meta: dict[str, Any]) -> InlineKeyboardMarkup:
         )
     if is_owner_meta(meta):
         rows.append([InlineKeyboardButton("📊 Выгрузить клиентов", callback_data="users:export:xlsx")])
+        if SETTINGS.REMNAWAVE_BASE_URL and meta.get("access_state") == "approved" and meta.get("enabled"):
+            rows.append([InlineKeyboardButton("⚙️ RemnaWave", callback_data="rw:home")])
     rows.append([InlineKeyboardButton("🏠 Меню", callback_data="menu:home")])
     return InlineKeyboardMarkup(rows)
 

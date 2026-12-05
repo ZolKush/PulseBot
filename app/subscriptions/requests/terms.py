@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
-from calendar import monthrange
 from typing import Any
 
 from ...storage import UserData, append_audit_entry
 from ...users.staff import is_admin_meta, is_billing_exempt_meta
-from ..policy import parse_price
+from ..policy import add_calendar_months, parse_price
 from . import state
 
 MAX_PERIOD_MONTHS = 36
 
 
 def terms_version(request: dict[str, Any]) -> dict[str, Any]:
-    return {key: request.get(key) for key in ("updated_at", "amount_rub", "period_months", "target_end_at")}
+    return {
+        key: request.get(key)
+        for key in ("updated_at", "amount_rub", "period_months", "target_end_at", "explicit_end_at")
+    }
 
 
 def parse_terms(text: str) -> dict[str, Any] | None:
@@ -33,9 +35,7 @@ def parse_terms(text: str) -> dict[str, Any] | None:
     if len(parts) == 3:
         target = state.parse_input_datetime(parts[2])
     else:
-        year, month = divmod(now.year * 12 + now.month - 1 + months, 12)
-        month += 1
-        target = now.replace(year=year, month=month, day=min(now.day, monthrange(year, month)[1]))
+        target = add_calendar_months(now, months)
     if target is None or target <= now:
         return None
     return {"amount_rub": amount, "period_months": months, "target_end_at": target.isoformat()}
@@ -83,6 +83,7 @@ def update_request_terms(
         **request,
         **new_terms,
         "custom_terms": True,
+        "explicit_end_at": bool(terms.get("explicit_end_at")),
         "updated_at": state.now_iso(),
     }
     append_audit_entry(

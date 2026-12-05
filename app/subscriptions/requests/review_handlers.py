@@ -133,6 +133,7 @@ async def _approve_trial_for_duration(
         "duration_forbidden": "Изменять срок теста может только руководитель сервиса.",
         "invalid_duration": "Некорректная длительность теста.",
         "admin_required": "Недостаточно прав.",
+        "panel_unavailable": "Управление этой тестовой ссылкой временно недоступно.",
         "missing": "Заявка или пользователь не найдены.",
     }
     await query.edit_message_text(messages.get(outcome, "Заявка не обработана."))
@@ -231,6 +232,7 @@ async def product_request_action_cb(
             "stale": "Заявка уже перешла на другой этап.",
             "missing": "Заявка не найдена.",
             "admin_required": "Недостаточно прав.",
+            "panel_unavailable": "Выдача новых реквизитов временно недоступна.",
         }
         await query.edit_message_text(messages[outcome])
         await _sync_request_cards(update, context, query, request_id)
@@ -299,6 +301,7 @@ async def product_request_action_cb(
         return state.PRODUCT_INPUT
     messages = {
         "completed": "Оплата подтверждена, доступ пользователя активирован.",
+        "queued": "Оплата подтверждена. Активация в RemnaWave поставлена в очередь.",
         "claimed": "Ввод ссылки уже выполняет другой руководитель сервиса.",
         "invalid_target": (
             "Дата оплачиваемого периода уже истекла. Исправьте период или зарегистрируйте оплату вручную."

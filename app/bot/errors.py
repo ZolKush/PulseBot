@@ -37,6 +37,12 @@ async def on_error(update: object, context) -> None:
         callback_data = user_id = chat_id = None
     error = context.error
     error_type = error.__class__.__name__ if isinstance(error, BaseException) else type(error).__name__
+    job_name = getattr(getattr(context, "job", None), "name", "")
+    if (isinstance(callback_data, str) and callback_data.startswith("rw:")) or (
+        isinstance(job_name, str) and job_name.startswith("remnawave_")
+    ):
+        logger.error("RemnaWave administration failed (%s)", error_type, extra={"action": "remnawave_admin_failed"})
+        return
     logger.error(
         "Unhandled exception in handler type=%s (user_id=%s chat_id=%s cb=%s)",
         error_type,

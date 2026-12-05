@@ -31,7 +31,11 @@ async def product_requests_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     archived = section == "archive"
     statuses = state.ARCHIVED_REQUEST_STATUSES if archived else state.ACTIVE_REQUEST_STATUSES
     await query.answer()
-    requests = [request for request in service_requests_snapshot().values() if request.get("status") in statuses]
+    requests = [
+        request
+        for request in service_requests_snapshot().values()
+        if request.get("status") in statuses and request.get("kind") != state.REMNAWAVE_SETUP
+    ]
     requests.sort(
         key=lambda item: (
             str(item.get("created_at") or ""),
@@ -102,7 +106,7 @@ async def product_request_view_cb(
     if not match:
         return
     request = service_requests_snapshot().get(match.group(1))
-    if not isinstance(request, dict):
+    if not isinstance(request, dict) or request.get("kind") == state.REMNAWAVE_SETUP:
         await query.answer("Заявка не найдена.", show_alert=True)
         return
     archived = request.get("status") in state.ARCHIVED_REQUEST_STATUSES

@@ -137,7 +137,7 @@ class UserData:
             meta[key] = optional_int(meta.get(key))
         duration = optional_int(meta.get("trial_duration_hours"))
         meta["trial_duration_hours"] = min(duration, 8760) if duration is not None else None
-        if tier == "unlimited_trial":
+        if tier == "unlimited_trial" and not meta.get("remnawave_id"):
             meta["subscription_end_at"] = None
         reminders = meta.get("payment_auto_reminders")
         meta["payment_auto_reminders"] = (
@@ -154,7 +154,7 @@ class UserData:
                 {
                     "service_tier": "subscriber",
                     "is_paid": True,
-                    "subscription_end_at": None,
+                    "subscription_end_at": meta["subscription_end_at"] if meta.get("remnawave_id") else None,
                     "payment_auto_reminders": {},
                 }
             )

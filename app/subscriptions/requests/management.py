@@ -12,6 +12,7 @@ from telegram.ext import ContextTypes
 from ...bot.guards import require_admin
 from ...bot.ui import html_escape, ui_ok_text
 from ...messaging.review_sync import sync_service_review_messages_for_user
+from ...remnawave.account_state import managed
 from ...runtime.logging import logger
 from ...storage import UserData, append_audit_entry, get_user_meta_copy, update_user_data
 from ...users.staff import (
@@ -48,18 +49,16 @@ async def product_manage_user_cb(
     rows: list[list[InlineKeyboardButton]] = []
     billing_exempt = is_billing_exempt_meta(target)
     if is_lead_or_owner_meta(actor) and not billing_exempt:
-        rows.append(
-            [
+        actions = [InlineKeyboardButton("🔔 Напомнить", callback_data=f"product:remind:{user_id}")]
+        if not managed(target):
+            actions.insert(
+                0,
                 InlineKeyboardButton(
                     "📅 Изменить дату",
                     callback_data=f"product:input:user_end:{user_id}",
                 ),
-                InlineKeyboardButton(
-                    "🔔 Напомнить",
-                    callback_data=f"product:remind:{user_id}",
-                ),
-            ]
-        )
+            )
+        rows.append(actions)
     if is_owner_meta(actor) and not billing_exempt:
         rows.append(
             [
@@ -175,7 +174,7 @@ async def product_tier_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             {
                 "service_tier": tier,
                 "is_paid": False,
-                "subscription_end_at": None,
+                "subscription_end_at": current.get("subscription_end_at") if managed(current) else None,
                 "service_tier_updated_at": state.now_iso(),
                 "service_tier_updated_by_id": actor.get("user_id"),
                 "service_tier_updated_by_name": staff_public_signature(

@@ -10,8 +10,10 @@ from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, Time
 
 from ..config import logger
 from ..constants import OUTBOX_KIND_SERVER_PROBLEM
+from ..remnawave.account_state import managed, may_deliver_link
 from ..storage import get_outbox_event, get_user_meta_copy, mutate_outbox_event, outbox_snapshot
-from ..users.staff import is_admin_meta
+from ..subscriptions.connections import connection_outbox_payload
+from ..users.staff import is_active_admin_meta, is_admin_meta, is_owner_meta
 from .outbox_redrive import redrive_outbox_dead_letters as _redrive_outbox_dead_letters
 from .outbox_state import (
     ACTIVE_RECIPIENT_STATUSES,
@@ -111,11 +113,20 @@ async def process_outbox(bot) -> int:
                     processed += 1
                     continue
                 meta = get_user_meta_copy(uid)
+                kind = str(event.get("kind") or "")
                 suppression = ""
                 if event.get("kind") == OUTBOX_KIND_SERVER_PROBLEM and not (
                     meta and is_admin_meta(meta) and meta.get("access_state") == "approved"
                 ):
                     suppression = "delivery suppressed: recipient is no longer an approved admin"
+                elif kind in {"remnawave_discrepancy", "remnawave_operation_conflict"} and not (
+                    is_active_admin_meta(meta) and is_owner_meta(meta)
+                ):
+                    suppression = "delivery suppressed: recipient is no longer an active owner"
+                elif kind == "remnawave_link" and (
+                    not meta or not managed(meta) or not may_deliver_link(meta) or not meta.get("enabled")
+                ):
+                    suppression = "delivery suppressed: subscription link unavailable"
                 elif (
                     isinstance(meta, dict)
                     and meta.get("access_state") == "blocked"
@@ -137,6 +148,8 @@ async def process_outbox(bot) -> int:
                     processed += 1
                     continue
                 try:
+                    if kind == "remnawave_link" and meta:
+                        payload = connection_outbox_payload(meta)
                     delivered_message = await deliver_payload(bot, uid, payload)
                 except RetryAfter as exc:
                     delay = _retry_after_seconds(exc) + 0.5
@@ -192,7 +205,10 @@ async def process_outbox(bot) -> int:
                         ),
                     )
                 except Exception as exc:
-                    logger.exception("Unexpected outbox delivery error event=%s recipient=%s", event_id, uid)
+                    if kind == "remnawave_link":
+                        logger.error("RemnaWave link delivery failed (%s)", type(exc).__name__)
+                    else:
+                        logger.exception("Unexpected outbox delivery error event=%s recipient=%s", event_id, uid)
                     updated_event = await mutate_outbox_event(
                         source,
                         event_id,

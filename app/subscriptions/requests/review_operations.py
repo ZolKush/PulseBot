@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+from ...remnawave.account_state import managed, user_changes_available, uses_panel
+from ...remnawave.queue import confirms_calendar_period, enqueue_payment
 from ...storage import UserData, append_audit_entry
 from ...users.staff import is_admin_meta, is_billing_exempt_meta, is_owner_meta
 from ..connections import has_connection
@@ -54,6 +56,8 @@ def approve_trial(
     current = config.authorized_users.get(str(user_id))
     if not isinstance(current, dict):
         return "missing", request
+    if managed(current) or not user_changes_available(current):
+        return "panel_unavailable", request
     if current.get("role") == "admin" or current.get("service_tier") != "basic":
         cancel_active_requests(
             config,
@@ -112,12 +116,15 @@ def send_requisites(
             kinds={"purchase"},
         )
         return "tier_changed", request
+    if not user_changes_available(current):
+        return "panel_unavailable", request
+    calendar_period = confirms_calendar_period(request)
     target = state.parse_datetime(request.get("target_end_at"))
-    if target is None or target <= state.now():
+    if not calendar_period and (target is None or target <= state.now()):
         if request.get("custom_terms"):
             return "invalid_target", request
         target = payment_target(config.product_settings)
-    if target is None or target <= state.now() or not payment_profile_ready(config.product_settings):
+    if (not calendar_period and target is None) or not payment_profile_ready(config.product_settings):
         return "not_configured", request
     updated = dict(request)
     updated.setdefault("amount_rub", standard_price(config.product_settings))
@@ -125,7 +132,7 @@ def send_requisites(
     updated.update(
         {
             "status": "requisites_sent",
-            "target_end_at": target.isoformat(),
+            "target_end_at": target.isoformat() if target else None,
             "updated_at": state.now_iso(),
             "reviewed_by_id": actor.get("user_id"),
             "reviewed_at": state.now_iso(),
@@ -152,7 +159,11 @@ def reject_request(
     if not is_admin_meta(actor):
         return "admin_required"
     request = config.service_requests.get(str(request_id))
-    if not isinstance(request, dict) or request.get("status") not in state.ACTIVE_REQUEST_STATUSES:
+    if (
+        not isinstance(request, dict)
+        or request.get("status") not in state.ACTIVE_REQUEST_STATUSES
+        or request.get("status") == state.ACTIVATION_PENDING
+    ):
         return "stale"
     if request.get("status") == "awaiting_link" and request.get("claimed_by_id") not in (
         None,
@@ -242,6 +253,12 @@ def confirm_payment(
     request = config.service_requests.get(str(request_id))
     if not isinstance(request, dict) or request.get("kind") not in {"purchase", "renewal"}:
         return "missing", None
+    current = config.authorized_users.get(str(request.get("user_id")))
+    if current and (
+        uses_panel(current) or request.get("remnawave_period") or request.get("status") == state.ACTIVATION_PENDING
+    ):
+        outcome = enqueue_payment(config, request, int(actor.get("user_id") or 0))
+        return outcome, config.service_requests.get(str(request_id))
     if request.get("status") == "awaiting_link":
         if int(request.get("claimed_by_id", 0) or 0) != int(actor.get("user_id", 0) or 0):
             return "claimed", request
@@ -251,8 +268,6 @@ def confirm_payment(
         return "need_link", refreshed
     if request.get("status") != "payment_reported":
         return "stale", request
-    user_id = int(request.get("user_id", 0) or 0)
-    current = config.authorized_users.get(str(user_id))
     if not isinstance(current, dict):
         return "missing", request
     target = state.parse_datetime(request.get("target_end_at"))

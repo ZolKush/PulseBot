@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 
 from ...bot.ui import clip_html, html_escape
 from ...messaging.review_sync import sync_service_review_messages
+from ...remnawave.account_state import cache_of, managed, panel_status, user_changes_available, uses_panel
 from ...runtime.logging import logger
 from ...storage import UserData, update_user_data
 from ..connections import trial_access_expired
@@ -39,14 +40,18 @@ def automatic_reminder_text(
         heading,
         (f"Текущий доступ до: <code>{html_escape(state.datetime_text(meta.get('subscription_end_at')))}</code>"),
     ]
-    if target:
+    panel = uses_panel(meta)
+    if target and not panel:
         lines.append(f"Следующий период до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>")
     if payment_profile_ready(settings):
         requisites = render_payment_template(
-            settings, access_until=target, amount_rub=subscription_price(settings, meta)
+            settings,
+            access_until=target,
+            amount_rub=subscription_price(settings, meta),
+            access_label="по истечении продлённого срока" if panel else None,
         )
         lines.extend(["", clip_html(requisites, limit=2600)])
-    if target and payment_profile_ready(settings):
+    if (target or panel) and payment_profile_ready(settings):
         lines.extend(
             [
                 "",
@@ -171,6 +176,9 @@ def _process_subscribers(
         if end is None:
             continue
         user_id = int(current.get("user_id", key))
+        panel = managed(current)
+        if panel and (not user_changes_available(current) or panel_status(current) != "ACTIVE" or current_time >= end):
+            continue
         if current_time >= end:
             updated = UserData._normalize_user(
                 {
@@ -223,13 +231,17 @@ def _process_subscribers(
         )
         if not reminder_type:
             continue
+        deadline_seen = state.parse_datetime(cache_of(current).get("deadline_seen_at")) if panel else None
+        window = {"15m": timedelta(minutes=15), "1d": timedelta(days=1), "3d": timedelta(days=3)}
+        if deadline_seen and end - deadline_seen <= window[reminder_type]:
+            continue
         reminder_key = f"{end.isoformat()}:{reminder_type}"
         sent_map = dict(current.get("payment_auto_reminders") or {})
         if reminder_key in sent_map:
             continue
         markup = (
             renewal_markup()
-            if payment_profile_ready(settings) and payment_target(settings, after=end)
+            if payment_profile_ready(settings) and (panel or payment_target(settings, after=end))
             else [[{"text": "🎫 Создать тикет", "callback_data": "menu:ticket"}]]
         )
         queue_message(

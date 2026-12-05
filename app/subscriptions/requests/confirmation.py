@@ -10,6 +10,8 @@ from telegram.ext import ContextTypes, ConversationHandler
 from ...bot.guards import require_admin
 from ...bot.ui import ui_ok_text
 from ...messaging.review_sync import sync_service_review_messages_for_user
+from ...remnawave.account_state import managed, uses_panel
+from ...remnawave.queue import enqueue_payment
 from ...runtime.logging import logger
 from ...storage import UserData, append_audit_entry, update_user_data
 from ...users.staff import (
@@ -100,6 +102,8 @@ async def product_confirm_cb(
                 return "missing", None
             if not is_paid_subscriber(current):
                 return "unpaid", current
+            if managed(current):
+                return "managed", current
             old = current.get("subscription_end_at")
             updated = UserData._normalize_user(
                 {
@@ -126,6 +130,8 @@ async def product_confirm_cb(
                 "Оплата пользователя не подтверждена. Сначала руководитель "
                 "сервиса должен подтвердить оплату."
             )
+        elif outcome == "managed":
+            await query.edit_message_text("Срок этой подписки управляется в панели RemnaWave.")
         elif outcome == "missing":
             await query.edit_message_text("Пользователь не найден.")
         else:
@@ -150,7 +156,18 @@ async def product_confirm_cb(
                 return "missing", None
             if is_billing_exempt_meta(current):
                 return "billing_exempt", current
-            if not has_connection(current):
+            panel = uses_panel(current)
+            actor_id = int(actor.get("user_id") or 0)
+            if panel:
+                latest_actor = config.authorized_users.get(str(actor_id))
+                if not latest_actor or not is_owner_meta(latest_actor) or not latest_actor.get("enabled"):
+                    return "owner_only", current
+                payment_key = pending.get("payment_key")
+                if not isinstance(payment_key, str) or not payment_key:
+                    return "stale", current
+                if any(row.get("manual_payment_key") == payment_key for row in config.service_requests.values()):
+                    return "registered", current
+            elif not has_connection(current):
                 return "connection_missing", current
             request = create_request(
                 config,
@@ -160,6 +177,9 @@ async def product_confirm_cb(
                 target_end_at=target.isoformat(),
                 comment="Ручная регистрация оплаты руководителем",
             )
+            if panel:
+                request["manual_payment_key"] = pending["payment_key"]
+                return enqueue_payment(config, request, actor_id, exact_date=True), current
             return "updated", finalize_payment(config, request, actor)
 
         outcome, _updated = await update_user_data(register_payment)
@@ -174,6 +194,10 @@ async def product_confirm_cb(
                 )
         messages = {
             "updated": "Оплата зарегистрирована, доступ пользователя активирован.",
+            "queued": "Оплата зарегистрирована. Активация в RemnaWave поставлена в очередь.",
+            "registered": "Эта оплата уже зарегистрирована.",
+            "owner_only": "Действие доступно только руководителю сервиса.",
+            "stale": "Подтверждение устарело. Откройте карточку пользователя заново.",
             "connection_missing": ("Сначала назначьте персональную ссылку подключения."),
             "billing_exempt": ("У руководителя сервиса бессрочный оплаченный доступ."),
             "missing": "Пользователь не найден.",
@@ -195,7 +219,7 @@ async def product_confirm_cb(
             changed = skipped = 0
             for user_id in sorted(set(target_ids)):
                 current = config.authorized_users.get(str(user_id))
-                if not isinstance(current, dict) or not is_paid_subscriber(current):
+                if not isinstance(current, dict) or not is_paid_subscriber(current) or managed(current):
                     skipped += 1
                     continue
                 old = current.get("subscription_end_at")

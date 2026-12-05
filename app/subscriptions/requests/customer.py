@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 from ...bot.guards import require_auth
 from ...bot.ui import html_escape
 from ...messaging.review_refs import review_completion
+from ...remnawave.account_state import UNAVAILABLE_TEXT, user_changes_available, uses_panel
 from ...storage import (
     UserData,
     product_settings_snapshot,
@@ -38,6 +39,9 @@ async def trial_request_start_cb(update: Update, context: ContextTypes.DEFAULT_T
     if not query or not meta:
         return ConversationHandler.END
     await query.answer()
+    if not user_changes_available(meta):
+        await query.edit_message_text(UNAVAILABLE_TEXT)
+        return ConversationHandler.END
     if meta.get("role") == "admin" or meta.get("service_tier") != "basic":
         await query.edit_message_text("Тестовый доступ предназначен для пользователей с базовым доступом.")
         return ConversationHandler.END
@@ -71,12 +75,16 @@ async def purchase_show_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not query or not meta:
         return
     await query.answer()
+    if not user_changes_available(meta):
+        await query.edit_message_text(UNAVAILABLE_TEXT)
+        return
     if is_billing_exempt_meta(meta) or meta.get("service_tier") != "basic":
         await query.edit_message_text("Покупка доступна пользователям с базовым доступом.")
         return
     settings = product_settings_snapshot()
+    panel = uses_panel(meta)
     target = payment_target(settings)
-    if not payment_profile_ready(settings) or target is None:
+    if not payment_profile_ready(settings) or (not panel and target is None):
         await query.edit_message_text(
             "Покупка через бот временно недоступна: руководитель ещё не настроил "
             "реквизиты или дату периода. Создайте тикет в поддержку.",
@@ -88,11 +96,16 @@ async def purchase_show_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             ),
         )
         return
+    deadline = (
+        "• Срок отсчитывается с момента активации."
+        if panel
+        else f"• Доступ до: <code>{html_escape(state.datetime_text(target))}</code>"
+    )
     text = (
         "💳 <b>Покупка подписки</b>\n\n"
         f"• Период: <b>{PLAN_MONTHS} месяца</b>\n"
         f"• Стоимость: <b>{subscription_price(settings, meta)} ₽</b>\n"
-        f"• Доступ до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>\n\n"
+        f"{deadline}\n\n"
         "После создания заявки сотрудник отправит реквизиты."
     )
     await query.edit_message_text(
@@ -123,18 +136,23 @@ async def purchase_create_cb(update: Update, context: ContextTypes.DEFAULT_TYPE)
         current = config.authorized_users.get(str(user_id))
         if not isinstance(current, dict) or is_billing_exempt_meta(current) or current.get("service_tier") != "basic":
             return "denied", None
+        if not user_changes_available(current):
+            return "panel_unavailable", None
         existing = find_active_request(config, user_id=user_id, kind="purchase")
         if existing:
             return "exists", int(existing.get("id", 0) or 0)
         target = payment_target(config.product_settings)
-        if not payment_profile_ready(config.product_settings) or target is None:
+        panel = uses_panel(current)
+        if not payment_profile_ready(config.product_settings) or (not panel and target is None):
             return "not_configured", None
         request = create_request(
             config,
             kind="purchase",
             user_id=user_id,
-            target_end_at=target.isoformat(),
+            target_end_at=target.isoformat() if target and not panel else None,
         )
+        if panel:
+            request["remnawave_period"] = True
         request_id = int(request["id"])
         queue_message(
             config,
@@ -169,6 +187,7 @@ async def purchase_create_cb(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "exists": "Заявка на покупку уже находится в обработке.",
         "not_configured": "Платёжные реквизиты или дата периода пока не настроены.",
         "denied": "Заявка больше недоступна для вашего уровня доступа.",
+        "panel_unavailable": UNAVAILABLE_TEXT,
     }
     await query.edit_message_text(
         texts[outcome],
@@ -185,6 +204,8 @@ def apply_trial_comment(
     current = config.authorized_users.get(str(user_id))
     if not isinstance(current, dict) or current.get("service_tier") != "basic" or current.get("role") == "admin":
         return "denied", None
+    if not user_changes_available(current):
+        return "panel_unavailable", None
     if current.get("trial_issued_at"):
         return "issued", None
     existing = find_active_request(config, user_id=user_id, kind="trial")

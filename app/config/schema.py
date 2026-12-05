@@ -5,13 +5,46 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import HttpUrl, ValidationError, ValidationInfo, field_validator
+from pydantic import HttpUrl, ValidationError, ValidationInfo, field_validator, model_validator
 
 from .json_files import JsonConfigError, load_json_object
 from .schema_fields import SettingsFields
 
 
 class AppSettings(SettingsFields):
+    @field_validator("REMNAWAVE_BASE_URL")
+    @classmethod
+    def _validate_remnawave_url(cls, value: str) -> str:
+        if not value:
+            return value
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+        except ValueError:
+            raise ValueError("REMNAWAVE_BASE_URL содержит некорректный адрес") from None
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or port == 0
+            or parsed.path not in {"", "/"}
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value)
+            or any(char in value for char in "?#\\")
+        ):
+            raise ValueError("REMNAWAVE_BASE_URL должен быть HTTPS origin")
+        return str(HttpUrl(value)).rstrip("/")
+
+    @model_validator(mode="after")
+    def _validate_remnawave_settings(self) -> AppSettings:
+        if self.REMNAWAVE_ENABLED and not (self.REMNAWAVE_BASE_URL and self.REMNAWAVE_TEMPLATE):
+            raise ValueError("Для REMNAWAVE_ENABLED задайте REMNAWAVE_BASE_URL и REMNAWAVE_TEMPLATE")
+        if self.REMNAWAVE_WEBHOOK_ENABLED and not self.REMNAWAVE_ENABLED:
+            raise ValueError("Для REMNAWAVE_WEBHOOK_ENABLED включите REMNAWAVE_ENABLED")
+        if self.REMNAWAVE_WEBHOOK_ENABLED and self.CAPTCHA_ENABLED and self.REMNAWAVE_WEBHOOK_PORT == self.CAPTCHA_PORT:
+            raise ValueError("Для RemnaWave и CAPTCHA требуются разные порты")
+        return self
+
     @field_validator("CAPTCHA_URL")
     @classmethod
     def _validate_captcha_url(cls, value: str) -> str:
@@ -140,6 +173,7 @@ def load_app_settings(path: str | Path) -> AppSettings:
     raw = load_json_object(path, field_name="BOT_CONFIG_FILE")
     # Version 1 configurations written before Turnstile remain valid.
     optional = {"CAPTCHA_ENABLED", "CAPTCHA_URL", "CAPTCHA_BIND_HOST", "CAPTCHA_PORT", "TURNSTILE_SITE_KEY"}
+    optional.update(key for key in AppSettings.model_fields if key.startswith("REMNAWAVE_"))
     expected = {"version", *AppSettings.model_fields} - optional
     missing = sorted(expected - set(raw))
     if missing:

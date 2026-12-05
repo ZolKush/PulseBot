@@ -76,6 +76,7 @@ async def handle_terms_input(update: Update, data: dict[str, Any], text: str) ->
             "Дату можно опустить: 500 | 2."
         )
         return state.PRODUCT_INPUT
+    terms["explicit_end_at"] = text.count("|") == 2
     pending = data.get(state.CTX_PENDING)
     if not isinstance(pending, dict) or not isinstance(pending.get("expected"), dict):
         await message.reply_text("Ввод устарел. Откройте заявку заново.")

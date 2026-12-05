@@ -13,15 +13,15 @@ from urllib.parse import parse_qsl
 import httpx
 
 from .. import storage
+from ..runtime.http_listener import HTTPError
 
 SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 ACTION = "registration"
 INIT_DATA_TTL = 600
 
 
-class VerificationError(Exception):
-    def __init__(self, status: int):
-        self.status = status
+class VerificationError(HTTPError):
+    pass
 
 
 def telegram_user_id(init_data: str, bot_token: str) -> int:

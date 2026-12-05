@@ -16,12 +16,15 @@ from ...storage import get_user_meta_copy
 
 PRODUCT_INPUT, PRODUCT_CONFIRM = range(2)
 REQUEST_CLAIM_TIMEOUT = timedelta(minutes=15)
+ACTIVATION_PENDING = "activation_pending"
+REMNAWAVE_SETUP = "remnawave_setup"
 ACTIVE_REQUEST_STATUSES = {
     "pending",
     "claimed",
     "awaiting_link",
     "requisites_sent",
     "payment_reported",
+    ACTIVATION_PENDING,
 }
 ARCHIVED_REQUEST_STATUSES = {"approved", "rejected", "cancelled"}
 
@@ -62,6 +65,10 @@ def parse_input_datetime(value: str) -> datetime | None:
 
 def datetime_text(value: object) -> str:
     return format_dt_human(value, empty="не указана")
+
+
+def activation_in_progress(requests: dict[str, dict[str, Any]], user_id: int) -> bool:
+    return any(row.get("status") == ACTIVATION_PENDING and row.get("user_id") == user_id for row in requests.values())
 
 
 def actor_meta(update: Update) -> dict[str, Any] | None:

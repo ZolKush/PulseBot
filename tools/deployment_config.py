@@ -46,6 +46,7 @@ def docker_configuration(config_dir: Path, *, template: Path) -> dict[str, Any]:
         **defaults,
         **original,
         "CAPTCHA_BIND_HOST": defaults["CAPTCHA_BIND_HOST"],
+        "REMNAWAVE_WEBHOOK_BIND_HOST": defaults["REMNAWAVE_WEBHOOK_BIND_HOST"],
         "DATA_DIR": "/var/lib/maintbot",
         "INSTANCE_LOCK_PATH": "",
         "PTB_PERSISTENCE_PATH": "",

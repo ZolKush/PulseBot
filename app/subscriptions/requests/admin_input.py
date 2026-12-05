@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -9,6 +10,7 @@ from telegram.constants import ParseMode
 
 from ...bot.ui import html_escape
 from ...messaging.message_cleanup import record_navigation_result
+from ...remnawave.account_state import managed, uses_panel
 from ...storage import authorized_users_snapshot, get_user_meta_copy
 from ...users.staff import is_billing_exempt_meta
 from ..connections import has_connection
@@ -141,6 +143,9 @@ async def handle_user_date_input(
     if isinstance(target_user_id, int):
         pending["target_uid"] = target_user_id
     user = get_user_meta_copy(int(target_user_id or 0))
+    if action == "user_end" and user and managed(user):
+        await message.reply_text("Срок этой подписки управляется в панели RemnaWave.")
+        return state.PRODUCT_INPUT
     if action == "user_end" and (not user or not is_paid_subscriber(user)):
         await message.reply_text(
             "⛔ Невозможно изменить дату окончания\n\n"
@@ -155,9 +160,10 @@ async def handle_user_date_input(
         if is_billing_exempt_meta(user):
             await message.reply_text("У руководителя сервиса бессрочный оплаченный доступ.")
             return state.PRODUCT_INPUT
-        if not has_connection(user):
+        if not uses_panel(user) and not has_connection(user):
             await message.reply_text("Сначала назначьте пользователю персональную ссылку подключения.")
             return state.PRODUCT_INPUT
+        pending["payment_key"] = secrets.token_hex(16)
     data[state.CTX_PENDING] = pending
     labels = {
         "user_end": "Дата окончания пользователя",

@@ -16,11 +16,13 @@ from ..config import (
     NAVIGATION_CLEANUP_ENABLED,
     NAVIGATION_CLEANUP_INTERVAL_SEC,
     OUTBOX_PROCESS_INTERVAL_SEC,
+    SETTINGS,
     logger,
 )
 from ..maintenance.jobs import maint_restart_notify, maint_schedule_tick
 from ..messaging.outbox import process_outbox_job
 from ..monitoring.jobs import zabbix_problem_alerts_job
+from ..remnawave.runtime import Integration
 from ..storage import captcha_cleanup
 from ..subscriptions.requests.lifecycle import subscription_lifecycle_job
 from ..tickets.jobs import release_orphaned_tickets
@@ -98,12 +100,18 @@ def register_jobs(
     application: Application,
     *,
     message_cleanup_job: JobCallback,
+    integration: Integration | None = None,
 ) -> None:
     """Register jobs in their stable persistence and inspection order."""
     if application.job_queue is None:
         logger.warning("JobQueue недоступен: для фоновых задач установите python-telegram-bot[job-queue].")
         return
     _register_repeating_jobs(application, message_cleanup_job=message_cleanup_job)
+    if integration is not None and integration.enabled:
+        application.job_queue.run_repeating(
+            integration.sync_job, interval=SETTINGS.REMNAWAVE_SYNC_INTERVAL, first=2, name="remnawave_sync"
+        )
+        application.job_queue.run_repeating(integration.queue_job, interval=5, first=5, name="remnawave_queue")
     if isinstance(application.job_queue, ManagedJobQueue):
         for job in application.job_queue.jobs():
             job.callback = application.job_queue.managed(job.callback)

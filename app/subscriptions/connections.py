@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime
 from io import BytesIO
 from typing import Any
 from urllib.parse import urlparse
@@ -13,7 +13,16 @@ from ..bot.guards import get_user_id, require_auth
 from ..bot.ui import format_dt_human, html_escape, ui_info_text, wrap_as_codeblock_html
 from ..config import TZ
 from ..messaging.message_cleanup import record_navigation_result
-from ..messaging.outbox import document_text_payload, message_payload
+from ..messaging.payloads import document_text_payload, message_payload
+from ..remnawave.account_state import (
+    UNAVAILABLE_TEXT,
+    managed,
+    may_deliver_link,
+    renewal_due,
+    user_changes_available,
+    uses_panel,
+)
+from ..remnawave.presentation import subscription_details
 from ..runtime.logging import logger
 from ..storage import get_user_meta_copy, service_requests_snapshot
 from ..users.staff import is_billing_exempt_meta
@@ -58,6 +67,8 @@ def _connection_datetime(value: object) -> datetime | None:
 
 def trial_access_expired(meta: dict[str, Any] | None, *, at: datetime | None = None) -> bool:
     if not meta or meta.get("role") == "admin" or meta.get("service_tier") != "basic" or meta.get("is_paid"):
+        return False
+    if managed(meta):
         return False
     end = _connection_datetime(meta.get("trial_end_at"))
     if end is None:
@@ -152,7 +163,15 @@ def _active_request_status(uid: int, kind: str) -> str | None:
         if (
             int(request.get("user_id", 0) or 0) == uid
             and request.get("kind") == kind
-            and request.get("status") in {"pending", "claimed", "awaiting_link", "requisites_sent", "payment_reported"}
+            and request.get("status")
+            in {
+                "pending",
+                "claimed",
+                "awaiting_link",
+                "requisites_sent",
+                "payment_reported",
+                "activation_pending",
+            }
         ):
             return str(request.get("status"))
     return None
@@ -164,25 +183,21 @@ def _dashboard_markup(meta: dict[str, Any]) -> Any:
     tier = str(meta.get("service_tier") or "basic")
     billing_exempt = is_billing_exempt_meta(meta)
     rows: list[list[InlineKeyboardButton]] = []
-    if has_connection(meta) and not trial_access_expired(meta):
+    available = user_changes_available(meta)
+    if has_connection(meta) and may_deliver_link(meta) and not trial_access_expired(meta):
         rows.append([InlineKeyboardButton("🔗 Моя ссылка подключения", callback_data="subscription:connection")])
-    if tier == "basic" and not billing_exempt:
-        if meta.get("role") != "admin" and not meta.get("trial_issued_at"):
+    if available and tier == "basic" and not billing_exempt:
+        if meta.get("role") != "admin" and not meta.get("trial_issued_at") and not managed(meta):
             rows.append([InlineKeyboardButton("🧪 Запросить тестовый доступ", callback_data="subscription:trial")])
         rows.append([InlineKeyboardButton("💳 Купить подписку", callback_data="subscription:buy")])
-    elif tier == "subscriber" and meta.get("is_paid") and not billing_exempt:
-        end_raw = str(meta.get("subscription_end_at") or "")
-        end = None
-        try:
-            end = datetime.fromisoformat(end_raw) if end_raw else None
-            if end and end.tzinfo is None:
-                end = end.replace(tzinfo=TZ)
-            elif end:
-                end = end.astimezone(TZ)
-        except ValueError:
-            end = None
-        if end and timedelta(0) <= end - datetime.now(TZ) <= timedelta(days=3):
-            rows.append([InlineKeyboardButton("✅ Я оплатил продление", callback_data="subscription:renew")])
+    elif (
+        available
+        and tier == "subscriber"
+        and meta.get("is_paid")
+        and not billing_exempt
+        and renewal_due(meta, _connection_datetime(meta.get("subscription_end_at")), datetime.now(TZ))
+    ):
+        rows.append([InlineKeyboardButton("✅ Я оплатил продление", callback_data="subscription:renew")])
     rows.append([InlineKeyboardButton("👤 Личный профиль", callback_data="profile:show")])
     rows.append([InlineKeyboardButton("🏠 Меню", callback_data="menu:home")])
     return InlineKeyboardMarkup(rows)
@@ -202,7 +217,7 @@ def _dashboard_text(meta: dict[str, Any]) -> str:
         if billing_exempt
         else ("подтверждена" if meta.get("is_paid") else "не подтверждена")
     )
-    end_text = "бессрочно" if billing_exempt else format_dt_human(meta.get("subscription_end_at"))
+    end_text = "бессрочно" if billing_exempt and not managed(meta) else format_dt_human(meta.get("subscription_end_at"))
     lines = [
         "🔗 <b>Подключение и подписка</b>",
         "",
@@ -211,7 +226,8 @@ def _dashboard_text(meta: dict[str, Any]) -> str:
         f"• Доступ до: <code>{html_escape(end_text)}</code>",
         f"• Персональная ссылка: <b>{'назначена' if has_connection(meta) else 'не назначена'}</b>",
     ]
-    if meta.get("trial_end_at"):
+    lines.extend(subscription_details(meta))
+    if meta.get("trial_end_at") and not managed(meta):
         trial_end = _connection_datetime(meta.get("trial_end_at"))
         trial_state = "завершён" if trial_end and datetime.now(TZ) >= trial_end else "активен"
         lines.append(
@@ -226,9 +242,12 @@ def _dashboard_text(meta: dict[str, Any]) -> str:
                 "awaiting_link": "ожидает ссылку",
                 "requisites_sent": "реквизиты отправлены",
                 "payment_reported": "оплата проверяется",
+                "activation_pending": "оплата подтверждена, ожидается активация",
             }.get(status, status)
             lines.append(f"• {label}: <b>{html_escape(status_label)}</b>")
-    if tier == "basic":
+    if uses_panel(meta) and not user_changes_available(meta):
+        lines.extend(["", UNAVAILABLE_TEXT])
+    elif tier == "basic":
         lines.extend(
             [
                 "",
@@ -277,6 +296,16 @@ async def connection_show_cb(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not q or uid is None or not meta:
         return
     await q.answer()
+    current = get_user_meta_copy(uid)
+    if not current or current.get("access_state") != "approved" or not current.get("enabled"):
+        return
+    meta = current
+    if not may_deliver_link(meta):
+        await q.edit_message_text(
+            "Ссылка сейчас недоступна. Состояние подписки указано в личном разделе.",
+            reply_markup=_dashboard_markup(meta),
+        )
+        return
     if trial_access_expired(meta):
         await q.edit_message_text(
             "Срок тестового доступа завершён. Для продолжения оформите подписку.",

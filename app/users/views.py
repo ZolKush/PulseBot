@@ -4,6 +4,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from ..bot.guards import display_name_from_meta, get_user_meta
 from ..bot.ui import clip_html, clip_html_message, format_dt_human, html_escape, pager_row
+from ..remnawave.account_state import managed
 from ..storage import authorized_users_snapshot, get_user_audit_entries
 from ..subscriptions.connections import CONNECTION_URL_KEY
 from .staff import (
@@ -174,12 +175,15 @@ def user_card_kb(uid: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton("✉️ Написать сообщение", callback_data=f"users:msg:{uid}")],
         [InlineKeyboardButton("🏷 Изменить ник", callback_data=f"users:nick:{uid}")],
         [InlineKeyboardButton("🔗 Посмотреть ссылку", callback_data=f"users:subview:{uid}")],
-        [
-            InlineKeyboardButton("💾 Назначить ссылку", callback_data=f"users:subassign:{uid}"),
-            InlineKeyboardButton("📤 Отправить ссылку", callback_data=f"users:subsend:{uid}"),
-        ],
-        [InlineKeyboardButton("⚙️ Управление доступом", callback_data=f"product:manage:{uid}")],
     ]
+    if not managed(meta):
+        rows.append(
+            [
+                InlineKeyboardButton("💾 Назначить ссылку", callback_data=f"users:subassign:{uid}"),
+                InlineKeyboardButton("📤 Отправить ссылку", callback_data=f"users:subsend:{uid}"),
+            ]
+        )
+    rows.append([InlineKeyboardButton("⚙️ Управление доступом", callback_data=f"product:manage:{uid}")])
 
     if role != "admin":
         if enabled:
@@ -307,6 +311,8 @@ def format_user_card(meta: dict[str, Any], *, captcha_label: str = "Статус
         f"• Username: <b>{_field(('@' + uname) if uname else '-', limit=100)}</b>\n"
         f"• Имя: <b>{_field(nm, limit=260)}</b>"
     ]
+    if meta.get("subscription_name"):
+        lines.append(f"• Аккаунт подписки: <code>{_field(meta['subscription_name'], limit=80)}</code>")
     if is_admin_meta(meta):
         lines.extend(
             [

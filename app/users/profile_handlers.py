@@ -9,6 +9,8 @@ from telegram.ext import ContextTypes, ConversationHandler
 from ..bot.guards import get_user_id, require_auth
 from ..bot.ui import format_dt_human, html_escape, ui_ok_text
 from ..messaging.message_cleanup import record_navigation_result
+from ..remnawave.account_state import managed
+from ..remnawave.presentation import subscription_details
 from ..storage import UserData, append_audit_entry, get_user_meta_copy, update_user_data
 from ..subscriptions.connections import has_connection
 from .staff import is_billing_exempt_meta
@@ -40,7 +42,7 @@ def personal_profile_text(meta: dict[str, Any]) -> str:
     billing_exempt = is_billing_exempt_meta(meta)
     payment_text = "бессрочно" if billing_exempt else ("подтверждена" if meta.get("is_paid") else "не подтверждена")
     paid_at_text = "не применяется" if billing_exempt else format_dt_human(meta.get("paid_at"))
-    end_text = "бессрочно" if billing_exempt else format_dt_human(meta.get("subscription_end_at"))
+    end_text = "бессрочно" if billing_exempt and not managed(meta) else format_dt_human(meta.get("subscription_end_at"))
     return "\n".join(
         [
             "👤 <b>Личный профиль</b>",
@@ -55,6 +57,7 @@ def personal_profile_text(meta: dict[str, Any]) -> str:
             f"• Доступ до: <code>{html_escape(end_text)}</code>",
             f"• Персональная ссылка: <b>{'назначена' if has_connection(meta) else 'не назначена'}</b>",
             f"• Тестовый доступ: <b>{'выдавался' if meta.get('trial_issued_at') else 'не выдавался'}</b>",
+            *subscription_details(meta),
         ]
     )
 

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from ...bot.ui import html_escape
 from ...messaging.outbox import message_payload
+from ...remnawave.account_state import managed, user_changes_available, uses_panel
 from ...storage import (
     UserData,
     append_audit_entry,
@@ -137,6 +138,8 @@ def cancel_active_requests(
             continue
         if int(request.get("user_id", 0) or 0) != user_id or request.get("status") not in state.ACTIVE_REQUEST_STATUSES:
             continue
+        if request.get("status") == state.ACTIVATION_PENDING:
+            continue
         if kinds is not None and str(request.get("kind") or "") not in kinds:
             continue
         if exclude_request_id is not None and int(request.get("id", 0) or 0) == exclude_request_id:
@@ -168,6 +171,9 @@ def finalize_trial(
     current = config.authorized_users.get(str(user_id))
     if not isinstance(current, dict):
         raise ValueError("user_missing")
+    payment_pending = state.activation_in_progress(config.service_requests, user_id)
+    if payment_pending or managed(current) or not user_changes_available(current):
+        raise ValueError("panel_unavailable")
     if current.get("role") == "admin" or current.get("service_tier") != "basic":
         raise ValueError("tier_changed")
     if current.get("trial_issued_at"):
@@ -255,17 +261,38 @@ def finalize_payment(
 ) -> dict[str, Any]:
     if not is_owner_meta(actor):
         raise ValueError("owner_required")
+    current = config.authorized_users.get(str(request.get("user_id")))
+    if current and uses_panel(current):
+        raise ValueError("panel_required")
+    return _activate_payment(config, request, actor, connection_url=connection_url)
+
+
+def activate_confirmed_payment(config: UserData, request: dict[str, Any], target: datetime, *, send_link: bool) -> None:
+    if request.get("status") != state.ACTIVATION_PENDING or not request.get("payment_confirmed_at"):
+        raise ValueError("payment_confirmation_required")
+    _activate_payment(config, request, None, confirmed_end=target, send_link=send_link)
+
+
+def _activate_payment(
+    config: UserData,
+    request: dict[str, Any],
+    actor: dict[str, Any] | None,
+    *,
+    connection_url: str | None = None,
+    confirmed_end: datetime | None = None,
+    send_link: bool = False,
+) -> dict[str, Any]:
     user_id = int(request.get("user_id", 0) or 0)
     current = config.authorized_users.get(str(user_id))
     if not isinstance(current, dict):
         raise ValueError("user_missing")
     if is_billing_exempt_meta(current):
         raise ValueError("billing_exempt")
-    target = state.parse_datetime(request.get("target_end_at"))
+    target = confirmed_end or state.parse_datetime(request.get("target_end_at"))
     if target is None or target <= state.now():
         raise ValueError("invalid_target")
     updated = dict(current)
-    if connection_url:
+    if connection_url and actor is not None:
         updated[CONNECTION_URL_KEY] = connection_url
         updated["subscription_updated_at"] = state.now_iso()
         updated["subscription_updated_by_id"] = actor.get("user_id")
@@ -273,29 +300,34 @@ def finalize_payment(
     if not is_valid_connection_url(updated.get(CONNECTION_URL_KEY)):
         raise ValueError("connection_missing")
     timestamp = state.now_iso()
+    actor_id = actor.get("user_id") if actor else request.get("reviewed_by_id")
+    actor_name = staff_public_signature(actor, allow_alias=False) if actor else request["payment_confirmed_by_name"]
     updated.update(
         {
             "service_tier": "subscriber",
             "is_paid": True,
-            "paid_at": timestamp,
-            "payment_confirmed_by_id": actor.get("user_id"),
-            "payment_confirmed_by_name": staff_public_signature(actor, allow_alias=False),
-            "subscription_end_at": target.isoformat(),
+            "paid_at": request.get("payment_confirmed_at") or timestamp,
+            "payment_confirmed_by_id": actor_id,
+            "payment_confirmed_by_name": actor_name,
+            "subscription_end_at": current["subscription_end_at"] if confirmed_end else target.isoformat(),
             "payment_auto_reminders": {},
             "service_tier_updated_at": timestamp,
-            "service_tier_updated_by_id": actor.get("user_id"),
-            "service_tier_updated_by_name": staff_public_signature(actor, allow_alias=False),
+            "service_tier_updated_by_id": actor_id,
+            "service_tier_updated_by_name": actor_name,
         }
     )
     updated = UserData._normalize_user(updated)
     config.authorized_users[str(user_id)] = updated
     _cancel_pending_expiry_notices(config, user_id)
     finished = dict(request)
+    if confirmed_end is not None:
+        finished["activation_end_at"] = updated["subscription_end_at"]
+        finished.pop("remnawave_operation", None)
     finished.update(
         {
             "status": "approved",
-            "reviewed_by_id": actor.get("user_id"),
-            "reviewed_at": timestamp,
+            "reviewed_by_id": actor_id,
+            "reviewed_at": request.get("payment_confirmed_at") or timestamp,
             "updated_at": timestamp,
             "claimed_by_id": None,
             "claimed_at": None,
@@ -307,6 +339,7 @@ def finalize_payment(
         user_id=user_id,
         reason="payment_activated",
         exclude_request_id=int(request.get("id", 0) or 0),
+        kinds={"trial"} if confirmed_end else None,
     )
     queue_message(
         config,
@@ -318,18 +351,20 @@ def finalize_payment(
             f"Доступ оплачен до: <code>{html_escape(state.datetime_text(target.isoformat()))}</code>"
         ),
     )
-    if connection_url:
+    if connection_url or send_link:
         enqueue_user_outbox(
             config,
             make_outbox_event(
-                kind="payment_connection",
+                kind="remnawave_link" if send_link else "payment_connection",
                 recipient_ids=[user_id],
-                payload=connection_outbox_payload(updated),
+                payload=message_payload("Персональная ссылка готова.")
+                if send_link
+                else connection_outbox_payload(updated),
             ),
         )
     append_audit_entry(
         config,
-        action="payment_confirmed",
+        action="remnawave_payment_activated" if confirmed_end else "payment_confirmed",
         actor_meta=actor,
         target_user_id=user_id,
         details={"request_id": request.get("id"), "target_end_at": target.isoformat()},

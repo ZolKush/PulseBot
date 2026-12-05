@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes, ConversationHandler
 
 from ...bot.guards import get_user_id, get_user_meta, require_admin
 from ...bot.ui import ui_info_text
+from ...remnawave.account_state import managed, may_deliver_link
 from ...subscriptions.connections import has_connection, send_connection_payload, trial_access_expired
 from ..states import (
     ADMIN_PICK,
@@ -80,6 +81,11 @@ async def action_subscription(
     user_id: int,
     mode: str,
 ) -> int:
+    if managed(get_user_meta(user_id) or {}):
+        await query.edit_message_text(
+            "Ссылка этой подписки управляется в RemnaWave.", reply_markup=user_card_kb(user_id)
+        )
+        return ADMIN_USER_MENU
     data = conversation_data(context)
     data["selected_uid"] = user_id
     data["subscription_delivery_mode"] = mode
@@ -116,6 +122,8 @@ async def action_subscription_view(
     conversation_data(context)["selected_uid"] = user_id
     if trial_access_expired(meta):
         text = "Срок тестовой ссылки пользователя завершён."
+    elif not may_deliver_link(meta):
+        text = "Ссылка подписки сейчас недоступна."
     elif not has_connection(meta):
         text = "Персональная ссылка подключения ещё не назначена."
     else:
