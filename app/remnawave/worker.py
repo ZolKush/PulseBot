@@ -21,12 +21,13 @@ from ..subscriptions.requests import state
 from ..subscriptions.requests.operations import activate_confirmed_payment, owner_meta_from_config, queue_message
 from ..users.staff import is_billing_exempt_meta
 from .access import owner
-from .account_state import managed, previously_issued, project, same_panel_account
+from .account_state import RESERVED_USERNAME, managed, previously_issued, project, same_panel_account
 from .client import PanelError
 from .migration import BindingConflict
 from .models import CreateUser, PanelUser, utc_iso
-from .queue import MANUAL, MAX_ATTEMPTS, OPERATION, PENDING, pending_requests, save_operation
+from .queue import MANUAL, MAX_ATTEMPTS, OPERATION, PENDING, pending_requests, save_operation, username_in_use
 from .sync import Synchronizer
+from .usernames import check_panel_username, validate_username
 
 
 def _when(user: PanelUser | None, now: datetime, request: dict[str, Any], operation: dict[str, Any]) -> datetime:
@@ -84,7 +85,9 @@ class OperationWorker:
             except BindingConflict as error:
                 await self._hold(request_id, operation, error.code)
             except PanelError as error:
-                if error.code == "rejected":
+                if error.code == "username_taken":
+                    await self._hold(request_id, operation, error.code)
+                elif error.code == "rejected":
                     await self._hold(request_id, operation, "api_rejected")
                 elif not error.temporary:
                     await self._hold(request_id, operation, f"api_{error.code}")
@@ -134,11 +137,7 @@ class OperationWorker:
             operation["plan"] = plan
             await update_user_data(lambda config: save_operation(config, request_id, operation))
 
-        # Durable intent precedes the final read. If a timeout or crash makes the
-        # write result ambiguous, re-read this exact target before doing any write.
         has_ambiguous_write = plan["sent"]
-        plan["sent"] = True
-        await update_user_data(lambda config: save_operation(config, request_id, operation))
         mutation_started = mutation_returned = False
         try:
             if user is not None:
@@ -146,21 +145,33 @@ class OperationWorker:
                 if _version(fresh) != plan["base"] or fresh is None or fresh.telegram_id != uid:
                     raise BindingConflict("panel_changed")
                 self._local(uid, operation, expected_id=user.id)
-                mutation_started = True
-                await self.client.patch_expiry(user.id, target)
-                mutation_returned = True
-                confirmed = await self.client.get_user(user.id)
             else:
                 existing = await self.client.list_users(telegram_id=uid)
                 if existing:
                     raise BindingConflict("existing_panel_account")
                 if previously_issued(self._local(uid, operation)):
                     raise BindingConflict("local_changed")
-                body = self._creation(operation["username"], uid, target)
-                mutation_started = True
+                username = operation["username"]
+                if not has_ambiguous_write:
+                    validate_username(username)
+                    if username_in_use(authorized_users_snapshot(), service_requests_snapshot(), uid, username):
+                        raise BindingConflict("username_taken")
+                body = self._creation(username, uid, target)
+                await check_panel_username(self.client, username)
+
+            # A timeout or crash after this commit may hide a successful write.
+            # Retries reconcile the same identity and target before any mutation.
+            plan["sent"] = True
+            await update_user_data(lambda config: save_operation(config, request_id, operation))
+            mutation_started = True
+            if user is not None:
+                await self.client.patch_expiry(user.id, target)
+                mutation_returned = True
+                confirmed = await self.client.get_user(user.id)
+            else:
                 created = await self.client.create(body)
                 mutation_returned = True
-                if created.username != operation["username"] or created.telegram_id != uid:
+                if created.username != username or created.telegram_id != uid:
                     raise BindingConflict("panel_changed")
                 confirmed = await self.client.get_user(created.id)
         except PanelError as error:
@@ -203,25 +214,27 @@ class OperationWorker:
         plan = operation.get("plan")
         if plan and plan["base"] is not None:
             raise BindingConflict("binding_conflict")
-        generated = await self.client.by_username(operation["username"])
-        if generated is not None:
-            if (
-                not plan
-                or not plan["sent"]
-                or generated.telegram_id != uid
-                or not matches
-                or matches[0].id != generated.id
-            ):
+        username = operation.get("username")
+        sent = bool(plan and plan["sent"])
+        if not username or (not sent and username != local.get(RESERVED_USERNAME)):
+            if matches:
                 raise BindingConflict("existing_panel_account")
-            if any(meta.get("remnawave_id") == generated.id for meta in authorized_users_snapshot().values()):
+            raise BindingConflict("username_required")
+        named = await self.client.by_username(username)
+        if named is not None:
+            if not matches or matches[0].id != named.id:
+                raise BindingConflict("username_taken" if not matches else "existing_panel_account")
+            if not sent or named.telegram_id != uid:
+                raise BindingConflict("existing_panel_account")
+            if any(meta.get("remnawave_id") == named.id for meta in authorized_users_snapshot().values()):
                 raise BindingConflict("binding_conflict")
-            return generated
+            return named
         if matches:
             raise BindingConflict("existing_panel_account")
         return None
 
     @staticmethod
-    def _applied(uid: int, user: PanelUser, plan: dict[str, Any], *, username: str) -> bool:
+    def _applied(uid: int, user: PanelUser, plan: dict[str, Any], *, username: str | None) -> bool:
         identity = (
             ([user.id, utc_iso(user.created_at)] == plan["base"][:2]) if plan["base"] else user.username == username
         )

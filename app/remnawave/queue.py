@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import time
-import uuid
 from datetime import datetime
 from typing import Any
 
@@ -13,7 +12,7 @@ from ..storage import UserData, append_audit_entry, next_service_request_id
 from ..subscriptions.requests import state
 from ..users.staff import is_billing_exempt_meta, staff_public_signature
 from .access import OwnerRequired, owner
-from .account_state import cache_of, previously_issued
+from .account_state import RESERVED_USERNAME, cache_of, previously_issued
 from .migration import BindingConflict
 
 PENDING = state.ACTIVATION_PENDING
@@ -22,10 +21,10 @@ OPERATION = "remnawave_operation"
 MAX_ATTEMPTS = 7
 
 
-def _intent(source: str, *, fixed_end: str | None) -> dict[str, Any]:
+def _intent(source: str, *, fixed_end: str | None, username: str | None) -> dict[str, Any]:
     return {
         "source": source,
-        "username": f"zn_{uuid.uuid4().hex}",
+        "username": username,
         "fixed_end": fixed_end,
         "created_at": time.time(),
         "attempts": 0,
@@ -81,7 +80,7 @@ def enqueue_payment(
         "updated_at": timestamp,
         "claimed_at": None,
         "claimed_by_id": None,
-        OPERATION: _intent(source, fixed_end=fixed_end),
+        OPERATION: _intent(source, fixed_end=fixed_end, username=meta.get(RESERVED_USERNAME)),
     }
     append_audit_entry(
         config, action="payment_confirmed", actor_meta=actor, target_user_id=uid, details={"request_id": int(key)}
@@ -98,6 +97,9 @@ def enqueue_manual(config: UserData, actor_id: int, uid: int, end: datetime, sou
         raise BindingConflict("existing_subscription")
     if end <= state.now():
         raise BindingConflict("fixed_end_past")
+    username = local.get(RESERVED_USERNAME)
+    if not username:
+        raise BindingConflict("username_required")
     key = next_service_request_id(config)
     timestamp = state.now_iso()
     config.service_requests[str(key)] = {
@@ -109,7 +111,7 @@ def enqueue_manual(config: UserData, actor_id: int, uid: int, end: datetime, sou
         "reviewed_by_id": actor_id,
         "created_at": timestamp,
         "updated_at": timestamp,
-        OPERATION: _intent(source, fixed_end=end.isoformat()),
+        OPERATION: _intent(source, fixed_end=end.isoformat(), username=username),
     }
     return key
 
@@ -119,6 +121,20 @@ def pending_requests(requests: dict[str, dict[str, Any]]) -> list[dict[str, Any]
         row for row in requests.values() if row.get("status") == PENDING and isinstance(row.get(OPERATION), dict)
     ]
     return sorted(pending, key=lambda row: (row[OPERATION]["created_at"], row["id"]))
+
+
+def username_in_use(
+    users: dict[str, dict[str, Any]], requests: dict[str, dict[str, Any]], uid: int, username: str
+) -> bool:
+    folded = username.casefold()
+    return any(
+        key != str(uid)
+        and any(str(meta.get(field) or "").casefold() == folded for field in (RESERVED_USERNAME, "subscription_name"))
+        for key, meta in users.items()
+    ) or any(
+        row["user_id"] != uid and str(row[OPERATION].get("username") or "").casefold() == folded
+        for row in pending_requests(requests)
+    )
 
 
 def save_operation(config: UserData, request_id: int, operation: dict[str, Any]) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from ...access.operations import registration_needs_username
 from ...messaging.outbox import message_payload
 from ...remnawave.account_state import managed
 from ...storage import (
@@ -23,7 +24,7 @@ from ...subscriptions.connections import (
 )
 from ...subscriptions.requests.state import activation_in_progress
 
-AccessUpdateOutcome = Literal["missing", "admin", "invalid", "already", "updated"]
+AccessUpdateOutcome = Literal["missing", "admin", "invalid", "already", "updated", "username_required"]
 
 
 async def queue_broadcast(
@@ -86,6 +87,8 @@ async def update_access_state(
             return "invalid", current
         if old_state == new_state:
             return "already", current
+        if new_state == "approved" and registration_needs_username(current):
+            return "username_required", current
 
         current.update(
             {

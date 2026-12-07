@@ -20,7 +20,10 @@ def clear_transient_user_context(context: ContextTypes.DEFAULT_TYPE) -> None:
         "users_all_broadcast_text",
     }
     for key in tuple(user_data.keys()):
-        if key.startswith(("ticket_", "maint_", "product_", "administration_", "profile_")) or key in transient_keys:
+        if (
+            key.startswith(("ticket_", "maint_", "product_", "administration_", "profile_", "access_username_"))
+            or key in transient_keys
+        ):
             user_data.pop(key, None)
 
 

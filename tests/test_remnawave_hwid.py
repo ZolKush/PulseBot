@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from app import storage
 from app.config import SETTINGS
 from app.config.remnawave import RemnaWaveTemplate
-from app.remnawave.account_state import availability
+from app.remnawave.account_state import RESERVED_USERNAME, availability
 from app.remnawave.presentation import subscription_details
 from tests.remnawave_support import TEMPLATE, MockPanel, configure, context, panel_user, payment, runtime, seed
 
@@ -26,7 +26,7 @@ async def test_hwid_template_controls_create_only(isolated_storage, monkeypatch,
     configure(monkeypatch)
     template = RemnaWaveTemplate.model_validate({**TEMPLATE.model_dump(exclude={"hwid_device_limit"}), **limit_field})
     monkeypatch.setattr(SETTINGS, "REMNAWAVE_TEMPLATE", template)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     panel = MockPanel()
     panel.hwid_settings = {"enabled": True, "fallbackDeviceLimit": 4}
     bot = runtime(panel)

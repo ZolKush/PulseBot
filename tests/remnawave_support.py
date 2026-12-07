@@ -155,7 +155,7 @@ class MockPanel:
             body["id"] = uid
         else:
             if any(row["username"] == body["username"] for row in self.users.values()):
-                return httpx.Response(409, json={"errorCode": "duplicate"})
+                return httpx.Response(400, json={"errorCode": "A019"})
             uid = max(self.users, default=0) + 1
             row = panel_user(uid, body["telegramId"], name=body["username"], short=f"mockNewLink{uid}")
             row["hwidDeviceLimit"] = None

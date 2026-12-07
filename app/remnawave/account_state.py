@@ -10,6 +10,7 @@ from typing import Any
 from ..config import SETTINGS
 from .models import HwidSettings, PanelUser, utc_iso
 
+RESERVED_USERNAME = "remnawave_reserved_username"
 UNAVAILABLE_TEXT = "Операции с подпиской временно недоступны. Поддержка доступна из главного меню."
 
 
@@ -92,6 +93,7 @@ def project(
             "hwid_count": count,
         },
     }
+    updated.pop(RESERVED_USERNAME, None)
     if managed(meta) and meta.get("subscription_end_at") != end:
         updated["remnawave_cache"]["deadline_seen_at"] = utc_iso(datetime.now(timezone.utc))
     elif cache.get("deadline_seen_at"):

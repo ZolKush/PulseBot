@@ -42,6 +42,7 @@ SUBSCRIPTION_FIELDS = frozenset(
         "remnawave_id",
         "remnawave_cache",
         "remnawave_issue",
+        "remnawave_reserved_username",
         "subscription_updated_at",
         "subscription_updated_by_id",
         "subscription_updated_by_name",

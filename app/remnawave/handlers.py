@@ -19,6 +19,7 @@ from .client import PanelError
 from .migration import BindingConflict
 from .models import MAX_API_INTEGER
 from .queue import OPERATION
+from .usernames import USERNAME_FORMAT, USERNAME_TAKEN, validate_username
 
 CALLBACK = (
     r"^rw:(?:home|check|sync|dry|report|pause|resume|help|"
@@ -29,6 +30,8 @@ _HELP = (
     "Управление аккаунтами RemnaWave\n\n"
     "/remnawave bind <Telegram ID> <ID RemnaWave> [прежний ID RemnaWave]\n"
     "Привязать готовый аккаунт. Укажите прежний ID, чтобы явно заменить существующую связь.\n\n"
+    "/remnawave name <Telegram ID> <Name_Surname>\n"
+    "Назначить или изменить имя будущего аккаунта.\n\n"
     "/remnawave create <Telegram ID> <ДД.ММ.ГГГГ ЧЧ:ММ>\n"
     "Создать аккаунт по шаблону и привязать его. Дата указывается в часовом поясе бота.\n\n"
     "/remnawave accept <номер операции>\n"
@@ -51,6 +54,10 @@ _ERRORS = {
     "different_panel": "Связь или платёж относятся к другому адресу панели.",
     "identity_changed": "Изменилась идентичность аккаунта панели.",
     "existing_subscription": "У клиента уже была подписка или есть операция в очереди.",
+    "invalid_username": USERNAME_FORMAT,
+    "username_required": "Назначьте имя командой /remnawave name <Telegram ID> <Name_Surname>.",
+    "username_taken": USERNAME_TAKEN + " Используйте /remnawave name <Telegram ID> <Name_Surname>.",
+    "username_locked": "Результат отправленного запроса требует сверки. Имя операции сохранено.",
     "existing_panel_account": "Найден аккаунт панели. Проверьте его и выполните привязку.",
     "payment_in_flight": "Сначала сверяйте уже начатую платёжную операцию.",
     "activation_time_uncertain": "Время начала доступа требует сверки владельцем.",
@@ -143,8 +150,7 @@ async def _list(admin: Administration, actor_id: int, section: str, page: int) -
             lines.append(f"#{entry['id']} · ZeroNet #{entry['user_id']} · {phase} · попыток {operation['attempts']}")
             if end:
                 lines.append(f"Расчётный срок до {format_dt_human(end)}")
-            plan = operation.get("plan")
-            if plan and plan["sent"] and plan["base"] is None:
+            if operation.get("username"):
                 lines.append(f"Имя создаваемого аккаунта: {operation['username']}")
             if code:
                 rows.append([_button(f"Сверить и повторить #{entry['id']}", f"retry:{entry['id']}")])
@@ -180,6 +186,11 @@ def _action(args: list[str], actor_id: int) -> tuple[OwnerAction, str]:
         if previous is not None:
             summary += f" Прежняя связь #{previous} будет заменена."
         return OwnerAction(actor_id, "bind", uid, remote_id=remote_id, previous_id=previous), summary
+    if len(args) == 3 and args[0] == "name":
+        uid, username = numeric(args[1]), validate_username(args[2])
+        return OwnerAction(
+            actor_id, "name", uid, username=username
+        ), f"Зарезервировать имя {username} для ZeroNet #{uid}?"
     if len(args) == 4 and args[0] == "create":
         uid = numeric(args[1])
         end = parse_input_datetime(" ".join(args[2:]))
@@ -207,8 +218,8 @@ async def remnawave_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             markup = InlineKeyboardMarkup([[_button("Подтвердить", f"confirm:{nonce}")], [_button("Отмена", "home")]])
         else:
             text, markup = _dashboard(await admin.metrics(uid))
-    except BindingConflict:
-        text, markup = _HELP, _back()
+    except BindingConflict as error:
+        text, markup = _ERRORS.get(error.code, _HELP), _back()
     except OwnerRequired:
         return
     result = await message.reply_text(text, reply_markup=markup)

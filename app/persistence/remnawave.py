@@ -35,6 +35,14 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS remnawave_inbox_age_idx ON remnawave_inbox(received_at)",
 )
 
+_RESERVED_NAME_INDEX = "subscription_remnawave_reserved_username_idx"
+_RESERVED_NAME_EXPR = "json_extract(payload, '$.remnawave_reserved_username')"
+_USERNAME_MIGRATION = (
+    f"CREATE UNIQUE INDEX IF NOT EXISTS {_RESERVED_NAME_INDEX} "
+    f"ON subscription_accounts({_RESERVED_NAME_EXPR} COLLATE NOCASE) "
+    f"WHERE {_RESERVED_NAME_EXPR} IS NOT NULL"
+)
+
 
 class RemnaWaveStore:
     def __init__(self, path: Path | str) -> None:
@@ -67,7 +75,16 @@ class RemnaWaveStore:
             raise
 
     async def install(self, *, backup: bool = True) -> None:
-        if await self._run(self._installed, write=False):
+        def current(db: sqlite3.Connection) -> bool:
+            return (
+                self._installed(db)
+                and db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_RESERVED_NAME_INDEX,)
+                ).fetchone()
+                is not None
+            )
+
+        if await self._run(current, write=False):
             return
         if backup:
             await self.backup()
@@ -90,6 +107,7 @@ class RemnaWaveStore:
                 raise SchemaError("Некорректные или повторяющиеся привязки RemnaWave в SQLite")
             for statement in _SCHEMA:
                 db.execute(statement)
+            db.execute(_USERNAME_MIGRATION)
 
         await self._run(install)
 

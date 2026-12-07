@@ -59,6 +59,8 @@ async def test_admin_api_and_direct_forged_callbacks_have_owner_checks(isolated_
                 await call
         with pytest.raises(OwnerRequired):
             admin.stage(uid, OwnerAction(uid, "create", 42, end=future()))
+        with pytest.raises(OwnerRequired):
+            admin.stage(uid, OwnerAction(uid, "name", 42, username="Ivan_Chernov"))
         assert panel.calls == []
     finally:
         await bot.close()

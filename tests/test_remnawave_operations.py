@@ -8,7 +8,7 @@ import pytest
 
 from app import storage
 from app.config import TZ
-from app.remnawave.account_state import availability
+from app.remnawave.account_state import RESERVED_USERNAME, availability
 from app.remnawave.administration import Administration, OwnerAction
 from app.remnawave.models import utc_datetime, utc_iso
 from app.remnawave.queue import OPERATION, PENDING
@@ -35,7 +35,7 @@ async def due(request_id: int) -> None:
 @pytest.mark.asyncio
 async def test_payment_confirmation_queues_atomically_and_provisions_once(isolated_storage, monkeypatch):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     request = await storage.update_user_data(
         lambda cfg: create_request(cfg, kind="purchase", user_id=42, status="payment_reported")
     )
@@ -81,6 +81,7 @@ async def test_payment_confirmation_queues_atomically_and_provisions_once(isolat
         assert abs(end - add_calendar_months(before_create, 3)) < timedelta(seconds=5)
         [(method, payload)] = panel.writes
         assert method == "POST"
+        assert payload["username"] == "Ivan_Chernov_2"
         assert payload["telegramId"] == 42 and payload["activeInternalSquads"] == [SQUAD_ID]
         assert payload["trafficLimitBytes"] == 4321 and payload["hwidDeviceLimit"] == 7
         assert payload["trafficLimitStrategy"] == "MONTH_ROLLING"
@@ -94,7 +95,11 @@ async def test_payment_confirmation_queues_atomically_and_provisions_once(isolat
 @pytest.mark.parametrize("existing", [False, True])
 async def test_lost_write_response_is_reconciled_after_process_restart(isolated_storage, monkeypatch, existing):
     configure(monkeypatch)
-    await seed(is_paid=existing, service_tier="subscriber" if existing else "basic")
+    await seed(
+        is_paid=existing,
+        service_tier="subscriber" if existing else "basic",
+        **({} if existing else {RESERVED_USERNAME: "Ivan_Chernov_2"}),
+    )
     panel = MockPanel(*([panel_user()] if existing else []))
     first = runtime(panel)
     try:
@@ -251,7 +256,7 @@ async def test_read_failure_after_success_keeps_the_absolute_intent(isolated_sto
 @pytest.mark.asyncio
 async def test_unconfirmed_activation_does_not_spend_time_during_uncertain_write(isolated_storage, monkeypatch):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     panel = MockPanel()
     bot = runtime(panel)
 
@@ -311,7 +316,7 @@ async def test_outage_stops_new_purchases_but_preserves_reported_money_for_recov
     isolated_storage, monkeypatch, caplog
 ):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     panel = MockPanel()
     panel.offline = True
     bot = runtime(panel)
@@ -349,7 +354,7 @@ async def test_outage_stops_new_purchases_but_preserves_reported_money_for_recov
 async def test_provisioning_never_creates_a_replacement_or_duplicate(isolated_storage, monkeypatch, reason):
     configure(monkeypatch)
     fields = {"connection_url": "https://sub.example.test/user/legacy"} if reason == "legacy" else {}
-    await seed(**fields)
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2", **fields})
     panel = MockPanel(*([panel_user()] if reason == "remotely_existing" else []))
     bot = runtime(panel)
     try:
@@ -366,7 +371,7 @@ async def test_provisioning_never_creates_a_replacement_or_duplicate(isolated_st
 @pytest.mark.asyncio
 async def test_owner_can_provision_an_account_without_recording_payment(isolated_storage, monkeypatch):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     panel = MockPanel()
     bot = runtime(panel)
     try:

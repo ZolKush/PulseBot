@@ -5,6 +5,7 @@ from datetime import timedelta
 import pytest
 
 from app import storage
+from app.remnawave.account_state import RESERVED_USERNAME
 from app.remnawave.client import PanelError
 from app.remnawave.models import utc_iso
 from app.subscriptions.requests import state
@@ -20,7 +21,7 @@ from tests.remnawave_support import MockPanel, configure, context, future, panel
 @pytest.mark.asyncio
 async def test_normal_telegram_purchase_stores_confirmation_during_outage(isolated_storage, monkeypatch):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     await storage.update_user_data(
         lambda cfg: cfg.product_settings.update(payment_message="Перевод {amount} ₽ · {months} · {access_until}")
     )
@@ -62,7 +63,7 @@ async def test_normal_telegram_purchase_stores_confirmation_during_outage(isolat
 @pytest.mark.asyncio
 async def test_manual_payment_confirmation_preserves_fixed_date_and_deduplicates(isolated_storage, monkeypatch):
     configure(monkeypatch)
-    await seed()
+    await seed(**{RESERVED_USERNAME: "Ivan_Chernov_2"})
     panel = MockPanel()
     bot = runtime(panel)
     try:

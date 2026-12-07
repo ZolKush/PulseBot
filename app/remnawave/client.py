@@ -116,13 +116,24 @@ class PanelClient:
                 raise PanelError("rate_limited", temporary=True, unsent=True, delay=delay)
             if status >= 500 or status == 408:
                 raise PanelError("server", temporary=True)
-            if status not in {200, 201, 404}:
+            create_rejected = method == "POST" and path == "/api/users" and status == 400
+            if status not in {200, 201, 404} and not create_rejected:
                 raise PanelError("rejected", unsent=status in {400, 409, 422})
             data = bytearray()
             async for chunk in response.aiter_bytes(chunk_size=16384):
                 data.extend(chunk)
                 if len(data) > _RESPONSE_LIMIT:
+                    if create_rejected:
+                        raise PanelError("rejected", unsent=True)
                     raise PanelError("response_too_large")
+            if create_rejected:
+                try:
+                    error = json.loads(data)
+                except (ValueError, RecursionError):
+                    error = None
+                if isinstance(error, dict) and error.get("errorCode") == "A019":
+                    raise PanelError("username_taken", unsent=True)
+                raise PanelError("rejected", unsent=True)
             try:
                 raw = json.loads(data)
                 if status == 404:

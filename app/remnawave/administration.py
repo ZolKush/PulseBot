@@ -8,13 +8,15 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from ..storage import authorized_users_snapshot, service_requests_snapshot, update_user_data
+from ..storage import UserData, authorized_users_snapshot, service_requests_snapshot, update_user_data
+from ..users.staff import is_billing_exempt_meta
 from .access import owner
-from .account_state import availability, managed
+from .account_state import RESERVED_USERNAME, availability, managed, previously_issued
 from .client import PanelError
 from .migration import BindingConflict, Preview, render_report
-from .queue import OPERATION, enqueue_manual, pending_requests
+from .queue import OPERATION, enqueue_manual, pending_requests, save_operation, username_in_use
 from .runtime import Integration
+from .usernames import check_panel_username, validate_username
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class OwnerAction:
     remote_id: int | None = None
     previous_id: int | None = None
     end: datetime | None = None
+    username: str | None = None
 
 
 class Administration:
@@ -167,6 +170,38 @@ class Administration:
                 raise BindingConflict("sync_unavailable")
             await self.integration.worker.retry(actor_id, request_id)
 
+    async def _reserve_username(self, actor_id: int, uid: int, username: str) -> None:
+        """Caller holds the lock shared by provisioning and synchronization."""
+        client = self.integration.client
+        validate_username(username)
+
+        def reserve(config: UserData) -> None:
+            owner(actor_id, config)
+            local = config.authorized_users.get(str(uid))
+            if not local or local.get("access_state") != "approved" or is_billing_exempt_meta(local):
+                raise BindingConflict("local_missing")
+            if previously_issued(local):
+                raise BindingConflict("existing_subscription")
+            pending = [row for row in pending_requests(config.service_requests) if row["user_id"] == uid]
+            if any((row[OPERATION].get("plan") or {}).get("sent") for row in pending):
+                raise BindingConflict("username_locked")
+            if username_in_use(config.authorized_users, config.service_requests, uid, username):
+                raise BindingConflict("username_taken")
+            local[RESERVED_USERNAME] = username
+            for row in pending:
+                operation = dict(row[OPERATION])
+                if operation["source"] != client.source:
+                    continue
+                operation["username"] = username
+                operation.pop("plan", None)
+                if operation.get("conflict") in {"username_required", "username_taken"}:
+                    operation.pop("conflict")
+                    operation.update(attempts=0, due=0)
+                save_operation(config, int(row["id"]), operation)
+
+        await check_panel_username(client, username)
+        await update_user_data(reserve)
+
     def stage(self, actor_id: int, action: OwnerAction) -> str:
         owner(actor_id)
         if actor_id != action.actor_id:
@@ -191,6 +226,9 @@ class Administration:
                 return "Связь подтверждена."
             if not bot.storage_ready:
                 raise BindingConflict("sync_unavailable")
+            if action.kind == "name" and action.username is not None:
+                await self._reserve_username(actor_id, action.value, action.username)
+                return "Имя аккаунта RemnaWave зарезервировано."
             if action.kind == "create" and action.end is not None:
                 end = action.end
                 key = await update_user_data(

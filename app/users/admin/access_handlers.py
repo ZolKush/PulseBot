@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
@@ -98,6 +98,14 @@ async def action_toggle_apply(
     )
     if outcome == "missing" or updated is None:
         return await back_to_user_list(query, context)
+    if outcome == "username_required":
+        await query.edit_message_text(
+            "Для одобрения заявки введите имя аккаунта RemnaWave.",
+            reply_markup=InlineKeyboardMarkup(
+                [[InlineKeyboardButton("Одобрить заявку", callback_data=f"access:approve:{user_id}")]]
+            ),
+        )
+        return ADMIN_USER_MENU
     if outcome == "admin":
         await query.edit_message_text(
             await render_user_card(updated) + "\n\n" + ui_warn_text("администраторов банить нельзя."),

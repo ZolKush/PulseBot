@@ -4,7 +4,12 @@ import contextlib
 from datetime import datetime
 from typing import Any, Literal
 
-from ..config import ACCESS_REQUEST_COOLDOWN_SEC, TZ
+from ..config import ACCESS_REQUEST_COOLDOWN_SEC, SETTINGS, TZ
+from ..remnawave.account_state import RESERVED_USERNAME, previously_issued
+from ..remnawave.client import PanelClient, PanelError
+from ..remnawave.migration import BindingConflict
+from ..remnawave.queue import username_in_use
+from ..remnawave.usernames import check_panel_username, validate_username
 from ..storage import (
     UserData,
     append_audit_entry,
@@ -13,9 +18,18 @@ from ..storage import (
     suppress_user_outbox_recipient,
     update_user_data,
 )
-from ..users.staff import STAFF_TITLE_OWNER, STAFF_TITLE_SUPPORT
+from ..users.staff import STAFF_TITLE_OWNER, STAFF_TITLE_SUPPORT, is_active_admin_meta
 
 AccessReviewAction = Literal["approve", "reject", "block"]
+
+
+def registration_needs_username(meta: dict[str, Any]) -> bool:
+    return bool(
+        SETTINGS.REMNAWAVE_ENABLED
+        and meta.get("access_state") == "pending"
+        and not previously_issued(meta)
+        and not meta.get(RESERVED_USERNAME)
+    )
 
 
 def can_restore_paid_access(meta: dict[str, Any], *, now: datetime) -> bool:
@@ -210,8 +224,24 @@ async def review_access(
     action: AccessReviewAction,
     reviewed_at: datetime,
     notification_event: dict[str, Any],
+    requested_at: str | None = None,
+    remnawave_username: str | None = None,
+    panel: PanelClient | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
+    if action == "approve" and SETTINGS.REMNAWAVE_ENABLED and remnawave_username is not None:
+        if panel is None:
+            return "username_unavailable", None
+        try:
+            validate_username(remnawave_username)
+            await check_panel_username(panel, remnawave_username)
+        except BindingConflict as error:
+            return error.code, None
+        except PanelError:
+            return "username_unavailable", None
+
     def _apply(data: UserData) -> tuple[str, dict[str, Any] | None]:
+        if not is_active_admin_meta(data.authorized_users.get(str(actor_id))) or actor_id == target_user_id:
+            return "denied", None
         existing = data.authorized_users.get(str(target_user_id))
         if not isinstance(existing, dict):
             return "missing", None
@@ -224,6 +254,14 @@ async def review_access(
             return "already", current
         if action in {"approve", "reject"} and state != "pending":
             return "stale", current
+        if remnawave_username is not None and current.get("access_requested_at") != requested_at:
+            return "stale", current
+        if action == "approve" and registration_needs_username(current):
+            if remnawave_username is None:
+                return "username_required", current
+            if username_in_use(data.authorized_users, data.service_requests, target_user_id, remnawave_username):
+                return "username_taken", None
+            current[RESERVED_USERNAME] = remnawave_username
         current.update(
             {
                 "access_state": desired,

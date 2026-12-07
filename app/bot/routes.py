@@ -5,11 +5,17 @@ from __future__ import annotations
 from functools import partial
 
 from telegram import Update
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, TypeHandler
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, TypeHandler
 
 from ..access.captcha import captcha_guard
 from ..access.commands import cmd_auth, cmd_help, cmd_logout, cmd_owner, cmd_start
-from ..access.request_handlers import access_request_cb, access_review_cb
+from ..access.request_handlers import (
+    ACCESS_USERNAME_INPUT,
+    access_request_cb,
+    access_review_cb,
+    access_username_text,
+    user_card_needs_username,
+)
 from ..administration.profile_handlers import (
     administration_show_cb,
     administration_signature_mode_cb,
@@ -30,6 +36,7 @@ from ..maintenance.scheduling import (
 )
 from ..monitoring.status.handlers import cmd_health
 from ..remnawave.administration import Administration
+from ..remnawave.client import PanelClient
 from ..remnawave.handlers import CALLBACK, remnawave_callback, remnawave_command
 from ..subscriptions.connections import connection_show_cb, subscription_show
 from ..subscriptions.requests.admin_listing import (
@@ -49,8 +56,9 @@ from ..subscriptions.requests.reminders import product_manual_reminder_cb
 from ..tickets.admin_handlers import ticket_close_cb, ticket_take_cb
 from ..users.admin import export_clients_xlsx_cb
 from ..users.profile_handlers import personal_profile_cb, profile_email_clear_cb
-from .conversations import NavigableConversationHandler
+from .conversations import NavigableConversationHandler, conversation_handler
 from .flow_routes import (
+    PRIVATE_TEXT,
     build_administration_flow,
     build_maintenance_flow,
     build_product_flow,
@@ -63,7 +71,9 @@ from .monitoring_routes import register_monitoring_routes
 from .navigation import cancel
 
 
-def _register_access_routes(application: Application) -> None:
+def _register_access_routes(
+    application: Application, conversations: list[NavigableConversationHandler], panel: PanelClient | None
+) -> None:
     if CAPTCHA_ENABLED:
         application.add_handler(TypeHandler(Update, captcha_guard), group=-90)
     application.add_handler(CommandHandler("start", cmd_start))
@@ -74,6 +84,19 @@ def _register_access_routes(application: Application) -> None:
     application.add_handler(CommandHandler("logout", cmd_logout))
     application.add_handler(CommandHandler("owner", cmd_owner))
     application.add_handler(CallbackQueryHandler(access_request_cb, pattern=r"^access:request$"))
+    if panel is not None:
+        flow = conversation_handler(
+            entry_points=[
+                CallbackQueryHandler(partial(access_review_cb, ask_username=True), pattern=r"^access:approve:\d+$"),
+                CallbackQueryHandler(partial(access_review_cb, ask_username=True), pattern=user_card_needs_username),
+            ],
+            states={ACCESS_USERNAME_INPUT: [MessageHandler(PRIVATE_TEXT, partial(access_username_text, panel=panel))]},
+            fallbacks=[CommandHandler("cancel", cancel)],
+            name="access_approval_flow",
+            persistent=True,
+        )
+        conversations.append(flow)
+        application.add_handler(flow)
     application.add_handler(CallbackQueryHandler(access_review_cb, pattern=r"^access:(approve|reject|block):\d+$"))
     application.add_handler(CommandHandler("health", cmd_health, block=False))
     application.add_handler(CommandHandler("subscription", subscription_show))
@@ -209,7 +232,8 @@ def register_routes(
 ) -> list[NavigableConversationHandler]:
     """Register group-zero feature routes and return persistent conversations."""
     conversations: list[NavigableConversationHandler] = []
-    _register_access_routes(application)
+    panel = remnawave_admin.integration.client if remnawave_admin and remnawave_admin.integration.enabled else None
+    _register_access_routes(application, conversations, panel)
     _register_administration_routes(application, conversations)
     if remnawave_admin is not None:
         application.add_handler(CommandHandler("remnawave", partial(remnawave_command, admin=remnawave_admin)))
