@@ -6,10 +6,10 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = ROOT / "deploy/compose.remote.yaml"
 
 
-def test_remote_build_uses_pulsebot_dev_with_an_optional_pinned_reference():
+def test_remote_build_uses_pulsebot_main_with_an_optional_pinned_reference():
     document = COMPOSE.read_text(encoding="utf-8")
 
-    assert "context: https://github.com/ZolKush/PulseBot.git#${MAINTBOT_SOURCE_REF:-dev}" in document
+    assert "context: https://github.com/ZolKush/PulseBot.git#${MAINTBOT_SOURCE_REF:-main}" in document
     assert "pull_policy: build" in document
 
 

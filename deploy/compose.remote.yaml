@@ -3,7 +3,7 @@ services:
     image: maintbot:standalone
     pull_policy: build
     build:
-      context: https://github.com/ZolKush/PulseBot.git#${MAINTBOT_SOURCE_REF:-dev}
+      context: https://github.com/ZolKush/PulseBot.git#${MAINTBOT_SOURCE_REF:-main}
     restart: unless-stopped
     init: true
     read_only: true
