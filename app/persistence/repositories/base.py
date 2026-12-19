@@ -28,17 +28,8 @@ class MappingRepository:
         value = self._items.pop(str(key), None)
         return copy.deepcopy(value)
 
-    def contains(self, key: str | int) -> bool:
-        return str(key) in self._items
-
     def replace(self, values: Mapping[str, Any]) -> None:
         self._items = copy.deepcopy(dict(values))
-
-    def keys(self) -> tuple[str, ...]:
-        return tuple(self._items)
-
-    def values(self) -> list[Any]:
-        return copy.deepcopy(list(self._items.values()))
 
     def items(self) -> list[tuple[str, Any]]:
         return [(key, copy.deepcopy(value)) for key, value in self._items.items()]
@@ -92,22 +83,11 @@ class ListRepository:
     def append(self, value: Any) -> None:
         self._items.append(copy.deepcopy(value))
 
-    def extend(self, values: Iterable[Any]) -> None:
-        self._items.extend(copy.deepcopy(list(values)))
-
     def values(self) -> list[Any]:
         return copy.deepcopy(self._items)
 
     def replace(self, values: Iterable[Any]) -> None:
         self._items = copy.deepcopy(list(values))
-
-    def trim_to_last(self, count: int) -> None:
-        if count < 0:
-            raise ValueError("trim count must be non-negative")
-        if count == 0:
-            self._items.clear()
-        elif len(self._items) > count:
-            self._items = self._items[-count:]
 
     def export(self) -> list[Any]:
         return copy.deepcopy(self._items)

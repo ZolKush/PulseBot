@@ -21,12 +21,6 @@ ACCESS_REVIEW_RESULT_TEXTS = {
     "stale": "Заявка уже обработана другим администратором.",
 }
 
-ACCESS_DECISION_LABELS = {
-    "approve": "одобрена",
-    "reject": "отклонена",
-    "block": "заблокирована",
-}
-
 ACCESS_NOTIFICATION_TEXTS = {
     "approved": "✅ Ваша заявка на доступ одобрена. Используйте /menu.",
     "rejected": "❌ Ваша заявка на доступ отклонена.",
@@ -104,7 +98,6 @@ def request_access_markup() -> InlineKeyboardMarkup:
 
 
 __all__ = [
-    "ACCESS_DECISION_LABELS",
     "ACCESS_NOTIFICATION_TEXTS",
     "ACCESS_RESULT_TEXTS",
     "ACCESS_REVIEW_RESULT_TEXTS",

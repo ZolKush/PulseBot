@@ -116,7 +116,6 @@ _STORE_SPECS = (
 )
 
 STORE_SPECS: Mapping[str, StoreSpec] = MappingProxyType({spec.name: spec for spec in _STORE_SPECS})
-STORE_PATHS: Mapping[str, StoreSpec] = MappingProxyType({spec.relative_path: spec for spec in _STORE_SPECS})
 
 
 def default_store_data() -> dict[str, Any]:
@@ -129,7 +128,6 @@ __all__ = [
     "LAYOUT_FILE",
     "LAYOUT_SCHEMA_VERSION",
     "STATE_LOCK_FILE",
-    "STORE_PATHS",
     "STORE_SCHEMA_VERSION",
     "STORE_SPECS",
     "TRANSACTIONS_DIR",

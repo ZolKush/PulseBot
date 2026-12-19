@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
 
-from telegram.error import NetworkError, RetryAfter, TimedOut
+from telegram.error import NetworkError, RetryAfter
 
 from ..config import logger
 from ..storage import mutate_outbox_event
@@ -59,7 +59,7 @@ async def complete_review_registration(
         delay = retry_after_seconds(exc, minimum=1.0) + 0.5
         await extend_flood_gate(delay)
         error = "RetryAfter"
-    except (TimedOut, NetworkError, OSError) as exc:
+    except (NetworkError, OSError) as exc:
         delay = min(3600.0, 2.0 ** min(attempts, 10))
         error = exc.__class__.__name__
     except Exception as exc:

@@ -17,12 +17,9 @@ from .normalization import (
     ACCESS_STATES,
     ADMIN_LEVELS,
     SERVICE_TIERS,
-    normalize_audit_log,
     normalize_bool,
-    normalize_outbox,
     normalize_product_settings,
     normalize_review_messages,
-    normalize_service_requests,
     optional_int,
     optional_text,
 )
@@ -160,20 +157,6 @@ class UserData:
             )
         return meta
 
-    def normalize(self) -> None:
-        self.authorized_users = {
-            str(uid): self._normalize_user(meta)
-            for uid, meta in self.authorized_users.items()
-            if isinstance(meta, dict)
-        }
-        self.outbox = normalize_outbox(self.outbox)
-        self.request_seq = max(0, int(self.request_seq or 0))
-        self.service_requests = normalize_service_requests(self.service_requests)
-        if self.service_requests:
-            self.request_seq = max(self.request_seq, max(map(int, self.service_requests)))
-        self.product_settings = normalize_product_settings(self.product_settings)
-        self.audit_log = normalize_audit_log(self.audit_log)
-
 
 @dataclass
 class ImportantData:
@@ -183,18 +166,6 @@ class ImportantData:
     scheduled_maintenance: dict[str, Any] = field(default_factory=dict)
     outbox: dict[str, dict[str, Any]] = field(default_factory=dict)
     zabbix_alerts: dict[str, Any] = field(default_factory=dict)
-
-    def normalize(self) -> None:
-        self.tickets_seq = max(0, int(self.tickets_seq or 0))
-        self.tickets = copy_mapping(self.tickets)
-        self.maintenance = copy_mapping(self.maintenance)
-        self.scheduled_maintenance = copy_mapping(self.scheduled_maintenance)
-        self.outbox = normalize_outbox(self.outbox)
-        self.zabbix_alerts = copy_mapping(self.zabbix_alerts)
-
-
-def copy_mapping(value: Any) -> dict[str, Any]:
-    return dict(value) if isinstance(value, dict) else {}
 
 
 __all__ = ["ImportantData", "UpdateAborted", "UserData"]

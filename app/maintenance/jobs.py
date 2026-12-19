@@ -55,16 +55,15 @@ async def maint_restart_notify(context: ContextTypes.DEFAULT_TYPE) -> None:
     if not admin_ids:
         return
     maintenance_id = str(maintenance.get("id") or "")
-    reminder_kind = f"maintenance_admin_reminder_{maintenance_id}"
     event = make_outbox_event(
-        kind=reminder_kind,
+        kind=f"maintenance_admin_reminder_{maintenance_id}",
         recipient_ids=admin_ids,
         payload=message_payload(
             maintenance_active_reminder_text(maintenance) + "\n\nОткройте «/maint» для управления.",
             reply_markup=[[{"text": "🏠 Меню", "callback_data": "menu:home"}]],
         ),
     )
-    await queue_active_reminder(maintenance_id, expected_end, checked_at, reminder_kind, event)
+    await queue_active_reminder(maintenance_id, expected_end, checked_at, event)
 
 
 async def maint_schedule_tick(context: ContextTypes.DEFAULT_TYPE) -> None:

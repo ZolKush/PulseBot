@@ -74,30 +74,31 @@ def project(
     digest = hashlib.sha256(user.subscription_url.encode()).hexdigest()
     cache = cache_of(meta)
     end = utc_iso(user.expires_at)
+    new_cache = {
+        "source": source,
+        "created_at": utc_iso(user.created_at),
+        "url_digest": digest,
+        "short_uuid": user.short_uuid,
+        "status": user.status,
+        "traffic_limit": user.traffic_limit,
+        "traffic_strategy": user.traffic_strategy,
+        "traffic_used": user.traffic.used_traffic,
+        "hwid_limit": user.hwid_limit,
+        "hwid_count": count,
+    }
+    if managed(meta) and meta.get("subscription_end_at") != end:
+        new_cache["deadline_seen_at"] = utc_iso(datetime.now(timezone.utc))
+    elif cache.get("deadline_seen_at"):
+        new_cache["deadline_seen_at"] = cache["deadline_seen_at"]
     updated = {
         **meta,
         "remnawave_id": user.id,
         "subscription_name": user.username,
         "subscription_end_at": end,
         "remnawave_issue": None,
-        "remnawave_cache": {
-            "source": source,
-            "created_at": utc_iso(user.created_at),
-            "url_digest": digest,
-            "short_uuid": user.short_uuid,
-            "status": user.status,
-            "traffic_limit": user.traffic_limit,
-            "traffic_strategy": user.traffic_strategy,
-            "traffic_used": user.traffic.used_traffic,
-            "hwid_limit": user.hwid_limit,
-            "hwid_count": count,
-        },
+        "remnawave_cache": new_cache,
     }
     updated.pop(RESERVED_USERNAME, None)
-    if managed(meta) and meta.get("subscription_end_at") != end:
-        updated["remnawave_cache"]["deadline_seen_at"] = utc_iso(datetime.now(timezone.utc))
-    elif cache.get("deadline_seen_at"):
-        updated["remnawave_cache"]["deadline_seen_at"] = cache["deadline_seen_at"]
     if not keep_link and (cache.get("url_digest") != digest or not updated.get("connection_url")):
         updated["connection_url"] = user.subscription_url
     # The original trial deadline is historical. Display and enforce the panel

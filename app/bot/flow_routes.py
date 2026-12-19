@@ -9,13 +9,15 @@ from telegram.ext import (
     filters,
 )
 
-from ..administration.flow_handlers import (
+from ..administration.routes import (
+    ADMINISTRATION_CONFIRM,
+    ADMINISTRATION_INPUT,
+    ADMINISTRATION_INPUT_PATTERN,
     administration_cancel,
     administration_confirm_cb,
     administration_input_start_cb,
     administration_text_input,
 )
-from ..administration.state import ADMINISTRATION_CONFIRM, ADMINISTRATION_INPUT
 from ..maintenance.flow import maint_duration, maint_mode, maint_scope, maint_scope_page, maint_start, maint_urgency
 from ..maintenance.lifecycle import maint_extend_cb, maint_extend_duration
 from ..maintenance.policy import SERVER_KEY_PATTERN
@@ -103,16 +105,7 @@ PRIVATE_TICKET_INPUT = (
 
 def build_administration_flow() -> NavigableConversationHandler:
     return conversation_handler(
-        entry_points=[
-            CallbackQueryHandler(
-                administration_input_start_cb,
-                pattern=(
-                    r"^(administration:input:(alias|help|support_email|payment_message|standard_price|"
-                    r"period_current|period_next)|staff:alias|"
-                    r"product:input:setting_(payment|current|next))$"
-                ),
-            ),
-        ],
+        entry_points=[CallbackQueryHandler(administration_input_start_cb, pattern=ADMINISTRATION_INPUT_PATTERN)],
         states={
             ADMINISTRATION_INPUT: [MessageHandler(PRIVATE_TEXT, administration_text_input)],
             ADMINISTRATION_CONFIRM: [

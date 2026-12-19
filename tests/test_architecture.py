@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 import ast
+import sys
 from functools import cache
 from pathlib import Path
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_ROOT = PROJECT_ROOT / "app"
@@ -148,3 +154,21 @@ def test_application_root_remains_thin() -> None:
     root_modules = {path.name for path in APP_ROOT.glob("*.py")}
 
     assert root_modules == EXPECTED_ROOT_MODULES
+
+
+def test_installation_requirements_match_package_metadata() -> None:
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+
+    def requirements(name: str) -> set[str]:
+        lines = (APP_ROOT / name).read_text(encoding="utf-8").splitlines()
+        return {line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")}
+
+    # The runtime file also pins transitive packages for the Docker image.
+    assert set(project["dependencies"]) <= requirements("requirements.txt")
+    assert requirements("requirements-dev.txt") == {"-r requirements.txt", *project["optional-dependencies"]["dev"]}
+
+
+def test_docker_and_ci_use_the_same_python_version() -> None:
+    version = (PROJECT_ROOT / ".python-version").read_text(encoding="utf-8").strip()
+    dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert dockerfile.startswith(f"FROM python:{version}-")

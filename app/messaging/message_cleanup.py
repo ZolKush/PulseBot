@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from telegram.constants import ChatType
-from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import Forbidden, NetworkError, RetryAfter
 from telegram.ext import ExtBot
 
 from ..config import logger
@@ -273,7 +273,7 @@ class MessageTracker:
                             extra={"user_id": chat_id, "action": "message_cleanup_retry"},
                         )
                         return stats
-                    except (Forbidden, BadRequest, TimedOut, NetworkError, OSError) as exc:
+                    except (Forbidden, NetworkError, OSError) as exc:
                         stats.failed += len(chunk)
                         logger.warning(
                             "Navigation cleanup failed chat_id=%s count=%s type=%s",

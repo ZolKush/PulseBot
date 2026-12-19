@@ -8,7 +8,7 @@ from functools import partial
 from typing import Any
 
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from ..config import logger
 from ..storage import get_user_meta_copy, service_requests_snapshot
@@ -58,11 +58,7 @@ def _is_not_modified(exc: BadRequest) -> bool:
     return "message is not modified" in str(exc).lower()
 
 
-def _is_terminal_edit_error(exc: BaseException) -> bool:
-    if isinstance(exc, Forbidden):
-        return True
-    if not isinstance(exc, BadRequest):
-        return False
+def _is_terminal_edit_error(exc: BadRequest) -> bool:
     text = str(exc).lower()
     return any(
         marker in text
@@ -118,7 +114,7 @@ async def _edit_card(
                 extra={"action": "review_card_edit_rate_limited"},
             )
             return "retryable"
-        except (NetworkError, TimedOut, OSError) as exc:
+        except (NetworkError, OSError) as exc:
             error = exc
         else:
             return "ok"
@@ -133,12 +129,8 @@ async def _edit_card(
                 extra={"action": "review_card_edit"},
             )
             return "retryable"
-        await asyncio.sleep(_retry_delay(error, attempt))
+        await asyncio.sleep(0.2 * attempt)
     return "retryable"
-
-
-def _retry_delay(error: BaseException, attempt: int) -> float:
-    return 0.2 * attempt
 
 
 async def _run_bounded(tasks: list[Callable[[], Awaitable[Any]]], *, limit: int = 4) -> None:

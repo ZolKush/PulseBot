@@ -22,6 +22,9 @@ _SUBSCRIPTION_FORMATS = frozenset({"stash", "singbox", "mihomo", "json", "v2ray-
 def utc_datetime(value: object) -> datetime:
     if not isinstance(value, str):
         raise ValueError("invalid ISO datetime")
+    # Python 3.10 needs an explicit offset for the panel's UTC timestamps.
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         raise ValueError("ISO datetime must include offset")

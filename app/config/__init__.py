@@ -4,8 +4,6 @@ The package intentionally contains no logging setup side effect. Process
 entrypoints configure logging explicitly after validated settings are loaded.
 """
 
-# ruff: noqa: F401, F403
-
 from ..constants import (
     MENU_ADMINISTRATION,
     MENU_MAINT,
@@ -16,7 +14,7 @@ from ..constants import (
     MENU_USERS,
 )
 from ..runtime.logging import configure_logging, logger
-from .runtime import *
+from .runtime import *  # noqa: F403
 from .runtime import __all__ as _runtime_exports
 
 __all__ = [

@@ -102,7 +102,6 @@ def user_card_needs_username(callback_data: object) -> bool:
 
 async def _submit_review(
     update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
     action: AccessReviewAction,
     target_user_id: int,
     *,
@@ -183,7 +182,7 @@ async def access_review_cb(update: Update, context: ContextTypes.DEFAULT_TYPE, *
         await query.answer("Нельзя изменить собственный доступ этой кнопкой.", show_alert=True)
         return ConversationHandler.END
 
-    outcome, meta = await _submit_review(update, context, action, target_user_id)
+    outcome, meta = await _submit_review(update, action, target_user_id)
     if outcome == "username_required":
         if ask_username and meta is not None and context.user_data is not None and update.effective_message:
             context.user_data[_REVIEW_CONTEXT] = (target_user_id, meta.get("access_requested_at"))
@@ -211,7 +210,7 @@ async def access_username_text(update: Update, context: ContextTypes.DEFAULT_TYP
         return ConversationHandler.END
     target_user_id, requested_at = pending
     outcome, meta = await _submit_review(
-        update, context, "approve", target_user_id, requested_at=requested_at, username=message.text or "", panel=panel
+        update, "approve", target_user_id, requested_at=requested_at, username=message.text or "", panel=panel
     )
     if outcome in _RETRY_TEXT:
         await message.reply_text(_RETRY_TEXT[outcome])

@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 
 import pytest
-from telegram.error import NetworkError, RetryAfter
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
 
 from app import storage
 from app.messaging import outbox, outbox_redrive, review_sync, telegram_rate
@@ -134,6 +135,26 @@ def test_offline_redrive_rejects_storage_owned_by_another_configuration(isolated
     assert result == 2
     assert not unrelated.exists()
     assert storage.storage_revision() == revision
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "status"),
+    [
+        (Forbidden("blocked"), "terminal"),
+        (BadRequest("Message to edit not found"), "terminal"),
+        (BadRequest("Message is not modified"), "ok"),
+        (TimedOut(), "retryable"),
+    ],
+)
+async def test_review_card_retries_only_transient_edit_failures(monkeypatch, error, status):
+    bot = SimpleNamespace(edit_message_text=AsyncMock(side_effect=error))
+    sleep = AsyncMock()
+    monkeypatch.setattr(review_sync.asyncio, "sleep", sleep)
+
+    assert await review_sync._edit_card(bot, chat_id=1, message_id=2, text="Заявка") == status
+    assert bot.edit_message_text.await_count == (3 if status == "retryable" else 1)
+    assert sleep.await_args_list == ([call(0.2), call(0.4)] if status == "retryable" else [])
 
 
 @pytest.mark.asyncio

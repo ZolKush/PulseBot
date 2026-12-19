@@ -6,7 +6,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any
 
-from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from ..config import logger
 from ..constants import OUTBOX_KIND_SERVER_PROBLEM
@@ -14,7 +14,7 @@ from ..remnawave.account_state import managed, may_deliver_link
 from ..storage import get_outbox_event, get_user_meta_copy, mutate_outbox_event, outbox_snapshot
 from ..subscriptions.connections import connection_outbox_payload
 from ..users.staff import is_active_admin_meta, is_admin_meta, is_owner_meta
-from .outbox_redrive import redrive_outbox_dead_letters as _redrive_outbox_dead_letters
+from .outbox_redrive import redrive_outbox_dead_letters as redrive_outbox_dead_letters
 from .outbox_state import (
     ACTIVE_RECIPIENT_STATUSES,
     DEAD_LETTER_STATUS,
@@ -24,7 +24,6 @@ from .outbox_state import (
     should_dead_letter,
 )
 from .payloads import deliver_payload
-from .payloads import document_text_payload as document_text_payload
 from .payloads import message_payload as message_payload
 from .review_delivery import complete_review_registration
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
@@ -32,10 +31,6 @@ from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_
 _PROCESS_LOCK = asyncio.Lock()
 MAX_DELIVERIES_PER_RUN = 100
 MAX_RUN_SECONDS = 10.0
-
-
-def _retry_after_seconds(exc: RetryAfter) -> float:
-    return retry_after_seconds(exc, minimum=1.0)
 
 
 async def _finalize_if_done(source: str, event_id: str, event: dict[str, Any] | None) -> bool:
@@ -152,7 +147,7 @@ async def process_outbox(bot) -> int:
                         payload = connection_outbox_payload(meta)
                     delivered_message = await deliver_payload(bot, uid, payload)
                 except RetryAfter as exc:
-                    delay = _retry_after_seconds(exc) + 0.5
+                    delay = retry_after_seconds(exc, minimum=1.0) + 0.5
                     await extend_flood_gate(delay)
                     dead_letter = should_dead_letter(event, attempts=attempts, now=now, state=raw_state)
                     updated_event = await mutate_outbox_event(
@@ -181,7 +176,7 @@ async def process_outbox(bot) -> int:
                         event_id,
                         recipient_mutation(uid, status=status, attempts=attempts, error=exc.__class__.__name__),
                     )
-                except (TimedOut, NetworkError, OSError) as exc:
+                except (NetworkError, OSError) as exc:
                     dead_letter = should_dead_letter(event, attempts=attempts, now=now, state=raw_state)
                     delay = min(3600.0, 2.0 ** min(attempts, 10))
                     if dead_letter:
@@ -269,12 +264,6 @@ async def process_outbox(bot) -> int:
                 await _finalize_if_done(source, event_id, updated_event)
                 processed += 1
     return processed
-
-
-async def redrive_outbox_dead_letters(source: str, event_id: str) -> bool:
-    """Compatibility facade for the explicit dead-letter redrive service."""
-
-    return await _redrive_outbox_dead_letters(source, event_id)
 
 
 async def process_outbox_job(context) -> None:

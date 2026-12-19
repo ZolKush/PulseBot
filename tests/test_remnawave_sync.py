@@ -47,6 +47,7 @@ async def test_sync_mirrors_technical_changes_without_commercial_or_customer_not
         assert meta["subscription_end_at"] == end
         assert meta["connection_url"].endswith("ReissuedKey")
         cache = meta["remnawave_cache"]
+        assert cache["deadline_seen_at"]
         assert cache["traffic_limit"] == 40 * 1024**3 and cache["traffic_strategy"] == "MONTH"
         assert cache["hwid_limit"] == 7 and cache["hwid_count"] == 3 and cache["status"] == "DISABLED"
         raw = repr(meta)
@@ -58,6 +59,7 @@ async def test_sync_mirrors_technical_changes_without_commercial_or_customer_not
         prior = storage.storage_revision()
         await bot.sync_job(context())
         assert storage.storage_revision() == prior
+        assert storage.get_user_meta_copy(42)["remnawave_cache"]["deadline_seen_at"] == cache["deadline_seen_at"]
     finally:
         await bot.close()
 
@@ -186,10 +188,16 @@ async def test_dashboard_only_reads_own_account_and_formats_limits(isolated_stor
         await bot.close()
 
 
-def test_iso_offsets_and_untyped_contract_values():
+@pytest.mark.parametrize("stamp", ["2026-07-14T01:06:10.345+03:00", "2026-07-13T22:06:10.345Z"])
+def test_panel_dates_are_converted_to_utc(stamp):
     sample = panel_user()
-    sample["expireAt"] = "2026-07-14T01:06:10.345+03:00"
+    sample["expireAt"] = stamp
     assert PanelUser.model_validate(sample).expires_at == datetime(2026, 7, 13, 22, 6, 10, 345000, timezone.utc)
-    sample["expireAt"] = "2026-07-14T01:06:10.345"
+
+
+@pytest.mark.parametrize("stamp", ["2026-07-14T01:06:10.345", "2026-07-14T01:06:10.345+03:00Z", None, 123])
+def test_panel_dates_require_a_single_explicit_zone(stamp):
+    sample = panel_user()
+    sample["expireAt"] = stamp
     with pytest.raises(ValueError):
         PanelUser.model_validate(sample)

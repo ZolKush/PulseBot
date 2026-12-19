@@ -138,7 +138,7 @@ async def test_active_reminder_is_sent_once_only_after_declared_deadline(isolate
     await jobs.maint_restart_notify(MagicMock())
     exact_deadline_event = storage.make_outbox_event(kind=kind, recipient_ids=[1], payload=message_payload("Overdue"))
     assert not await operations.queue_active_reminder(
-        maintenance_id, deadline.isoformat(), deadline, kind, exact_deadline_event
+        maintenance_id, deadline.isoformat(), deadline, exact_deadline_event
     )
     assert not _reminder_events(maintenance_id)
 
@@ -182,17 +182,17 @@ async def test_extending_maintenance_retires_old_reminder_and_arms_new_deadline(
     assert extended["overdue_reminded_for"] == old_end
     kind = f"maintenance_admin_reminder_{maintenance_id}"
     stale_event = storage.make_outbox_event(kind=kind, recipient_ids=[1], payload=message_payload("Stale"))
-    assert not await operations.queue_active_reminder(maintenance_id, old_end, datetime.now(TZ), kind, stale_event)
+    assert not await operations.queue_active_reminder(maintenance_id, old_end, datetime.now(TZ), stale_event)
 
     new_end = datetime.fromisoformat(extended["expected_end"])
     new_event = storage.make_outbox_event(
         kind=kind, recipient_ids=[1], payload=message_payload("New deadline exceeded")
     )
     assert await operations.queue_active_reminder(
-        maintenance_id, extended["expected_end"], new_end + timedelta(seconds=1), kind, new_event
+        maintenance_id, extended["expected_end"], new_end + timedelta(seconds=1), new_event
     )
     assert not await operations.queue_active_reminder(
-        maintenance_id, extended["expected_end"], new_end + timedelta(seconds=2), kind, new_event
+        maintenance_id, extended["expected_end"], new_end + timedelta(seconds=2), new_event
     )
     assert len(_reminder_events(maintenance_id)) == 1
     assert storage.get_active_maintenance()["overdue_reminded_for"] == extended["expected_end"]

@@ -180,7 +180,6 @@ async def queue_active_reminder(
     maintenance_id: str,
     expected_end: str,
     checked_at: datetime,
-    reminder_kind: str,
     event: dict[str, Any],
 ) -> bool:
     def apply(cfg: ImportantData) -> bool:

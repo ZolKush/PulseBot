@@ -8,21 +8,29 @@ from telegram import Update
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, TypeHandler
 
 from ..access.captcha import captcha_guard
-from ..access.commands import cmd_auth, cmd_help, cmd_logout, cmd_owner, cmd_start
-from ..access.request_handlers import (
-    ACCESS_USERNAME_INPUT,
+from ..access.request_handlers import ACCESS_USERNAME_INPUT, access_username_text, user_card_needs_username
+from ..access.routes import (
+    ACCESS_REQUEST_PATTERN,
+    ACCESS_REVIEW_PATTERN,
+    AUTH_COMMANDS,
     access_request_cb,
     access_review_cb,
-    access_username_text,
-    user_card_needs_username,
+    cmd_auth,
+    cmd_help,
+    cmd_logout,
+    cmd_owner,
+    cmd_start,
 )
-from ..administration.profile_handlers import (
+from ..administration.routes import (
+    ADMINISTRATION_SETTINGS_PATTERN,
+    ADMINISTRATION_SHOW_PATTERN,
+    ADMINISTRATION_SIGNATURE_PATTERN,
+    administration_service_settings_cb,
     administration_show_cb,
     administration_signature_mode_cb,
     administration_staff_title_apply_cb,
     administration_staff_title_menu_cb,
 )
-from ..administration.settings_handlers import administration_service_settings_cb
 from ..config import CAPTCHA_ENABLED
 from ..maintenance.lifecycle import (
     maint_cancel_end_cb,
@@ -79,11 +87,11 @@ def _register_access_routes(
     application.add_handler(CommandHandler("start", cmd_start))
     application.add_handler(CommandHandler("menu", cmd_start))
     application.add_handler(CommandHandler("help", cmd_help))
-    application.add_handler(CommandHandler("auth", cmd_auth))
-    application.add_handler(CommandHandler("login", cmd_auth))
+    for command in AUTH_COMMANDS:
+        application.add_handler(CommandHandler(command, cmd_auth))
     application.add_handler(CommandHandler("logout", cmd_logout))
     application.add_handler(CommandHandler("owner", cmd_owner))
-    application.add_handler(CallbackQueryHandler(access_request_cb, pattern=r"^access:request$"))
+    application.add_handler(CallbackQueryHandler(access_request_cb, pattern=ACCESS_REQUEST_PATTERN))
     if panel is not None:
         flow = conversation_handler(
             entry_points=[
@@ -97,7 +105,7 @@ def _register_access_routes(
         )
         conversations.append(flow)
         application.add_handler(flow)
-    application.add_handler(CallbackQueryHandler(access_review_cb, pattern=r"^access:(approve|reject|block):\d+$"))
+    application.add_handler(CallbackQueryHandler(access_review_cb, pattern=ACCESS_REVIEW_PATTERN))
     application.add_handler(CommandHandler("health", cmd_health, block=False))
     application.add_handler(CommandHandler("subscription", subscription_show))
 
@@ -109,20 +117,12 @@ def _register_administration_routes(
     flow = build_administration_flow()
     conversations.append(flow)
     application.add_handler(flow)
+    application.add_handler(CallbackQueryHandler(administration_show_cb, pattern=ADMINISTRATION_SHOW_PATTERN))
     application.add_handler(
-        CallbackQueryHandler(administration_show_cb, pattern=r"^(administration:show|staff:profile)$")
+        CallbackQueryHandler(administration_signature_mode_cb, pattern=ADMINISTRATION_SIGNATURE_PATTERN)
     )
     application.add_handler(
-        CallbackQueryHandler(
-            administration_signature_mode_cb,
-            pattern=r"^(administration:signature|staff:mode):(title|title_alias)$",
-        )
-    )
-    application.add_handler(
-        CallbackQueryHandler(
-            administration_service_settings_cb,
-            pattern=r"^(administration:settings|product:owner)$",
-        )
+        CallbackQueryHandler(administration_service_settings_cb, pattern=ADMINISTRATION_SETTINGS_PATTERN)
     )
     application.add_handler(
         CallbackQueryHandler(
