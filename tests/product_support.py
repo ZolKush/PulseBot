@@ -38,6 +38,8 @@ def _admin(uid: int, **overrides: object) -> dict[str, object]:
 
 def _callback_update(uid: int, data: str = "access:request") -> tuple[SimpleNamespace, SimpleNamespace]:
     message = SimpleNamespace(
+        chat_id=uid,
+        message_id=10,
         text="",
         reply_text=AsyncMock(),
         delete=AsyncMock(),
@@ -59,13 +61,4 @@ def _callback_update(uid: int, data: str = "access:request") -> tuple[SimpleName
         effective_message=message,
         callback_query=query,
     )
-    return update, SimpleNamespace(user_data={})
-
-
-def _callback_names(markup: object) -> set[str]:
-    return {
-        str(button.callback_data)
-        for row in markup.inline_keyboard
-        for button in row
-        if button.callback_data is not None
-    }
+    return update, SimpleNamespace(user_data={}, bot=AsyncMock())

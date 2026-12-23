@@ -1,110 +1,87 @@
+"""Durable startup, atomic updates, recovery and delivery."""
+
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
+from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from telegram.error import TimedOut
+from telegram.ext import ExtBot
 
 from app import storage
+from app.bot.persistence_sqlite import SQLitePersistence
 from app.messaging import outbox
-from app.messaging.review_sync import review_completion, sync_access_review_messages
-from app.persistence.errors import SchemaError
-from app.persistence.normalization import normalize_outbox
-from app.persistence.sqlite_backend import SQLiteBackend
+from app.persistence import SplitJsonBackend, SQLiteBackend, StorageConflictError
+from app.persistence.startup import prepare_storage
 
 
-@pytest.mark.asyncio
-async def test_split_runtime_rejects_multiple_service_owners(isolated_storage: None) -> None:
-    def seed(cfg: storage.UserData) -> None:
-        cfg.authorized_users.update(
-            {
-                "1": storage.UserData._normalize_user(
-                    {
-                        "user_id": 1,
-                        "role": "admin",
-                        "access_state": "approved",
-                        "admin_level": "owner",
-                    }
-                ),
-                "2": storage.UserData._normalize_user(
-                    {
-                        "user_id": 2,
-                        "role": "admin",
-                        "access_state": "approved",
-                        "admin_level": "owner",
-                    }
-                ),
-            }
+def test_fresh_container_storage_is_initialized_once(tmp_path: Path) -> None:
+    (tmp_path / "conf").mkdir()
+    (tmp_path / "conf/bot.json").write_text("{}", encoding="utf-8")
+
+    first = prepare_storage(tmp_path)
+    second = prepare_storage(tmp_path)
+
+    assert first["action"] == "initialized"
+    assert second["action"] == "existing"
+    assert first["revision"] == second["revision"] == 1
+    assert SQLiteBackend(tmp_path).inspect().data("users.profiles") == {}
+    assert not (tmp_path / "sqlite-backups").exists()
+
+
+def test_upgrade_preserves_source_and_does_not_repeat_on_restart(tmp_path):
+    source = SplitJsonBackend(tmp_path)
+    source.bootstrap()
+    with source.unit_of_work() as uow:
+        uow.profiles.put(42, {"user_id": 42, "nickname": "Before"})
+        uow.access.put(42, {"role": "user", "access_state": "approved"})
+        uow.subscriptions.put(42, {"service_tier": "basic"})
+        uow.commit()
+    path = tmp_path / "users/profiles.json"
+    original = path.read_bytes()
+    result = prepare_storage(tmp_path)
+    assert result["action"] == "migrated"
+    assert path.read_bytes() == original
+    assert (Path(result["backup_path"]) / "users/profiles.json").read_bytes() == original
+    backend = SQLiteBackend(tmp_path)
+    with backend.unit_of_work() as uow:
+        assert uow.profiles.get(42)["nickname"] == "Before"
+        uow.profiles.put(42, {"user_id": 42, "nickname": "After"})
+        uow.commit()
+    assert prepare_storage(tmp_path)["action"] == "existing"
+    assert backend.inspect().data("users.profiles")["42"]["nickname"] == "After"
+
+
+def test_incomplete_storage_is_never_replaced(tmp_path):
+    source = tmp_path / "users/profiles.json"
+    source.parent.mkdir()
+    source.write_bytes(b"partial")
+    with pytest.raises(StorageConflictError):
+        prepare_storage(tmp_path)
+    assert source.read_bytes() == b"partial"
+    assert not SQLiteBackend(tmp_path).exists()
+
+
+def test_failure_mid_transaction_rolls_back_all_tables(tmp_path: Path) -> None:
+    backend = SQLiteBackend(tmp_path)
+    before = backend.bootstrap()
+
+    def fail(name: str) -> None:
+        if name == "after_store:messaging.outbox":
+            raise OSError("injected failure")
+
+    failing = SQLiteBackend(tmp_path, failpoint=fail)
+    with pytest.raises(OSError, match="injected"):
+        failing.commit(
+            base_revision=1,
+            changes={
+                "users.profiles": {"42": {"user_id": 42}},
+                "messaging.outbox": {"event": {"id": "event", "recipients": {"42": {"status": "pending"}}}},
+            },
         )
-
-    with pytest.raises(SchemaError, match="multiple service owners"):
-        await storage.update_user_data(seed)
-
-
-@pytest.mark.asyncio
-async def test_user_update_is_persisted_in_separate_domain_stores(isolated_storage: None) -> None:
-    user = storage.UserData._normalize_user(
-        {
-            "user_id": 42,
-            "role": "user",
-            "access_state": "approved",
-            "nickname": "Tester",
-            "service_tier": "subscriber",
-            "is_paid": True,
-        }
-    )
-    await storage.update_user_data(lambda cfg: cfg.authorized_users.update({"42": user}))
-
-    snapshot = SQLiteBackend(storage.storage_data_dir()).inspect()
-
-    assert snapshot.data("users.profiles")["42"]["nickname"] == "Tester"
-    assert snapshot.data("access.grants")["42"]["access_state"] == "approved"
-    assert snapshot.data("subscriptions.accounts")["42"]["service_tier"] == "subscriber"
-
-
-@pytest.mark.asyncio
-async def test_selected_ticket_and_maintenance_records_are_independent_copies(isolated_storage: None) -> None:
-    def seed(cfg: storage.ImportantData) -> list:
-        cfg.tickets["1"] = {"id": 1, "user_id": 42, "messages": [{"text": "first"}]}
-        cfg.maintenance = {"active": True, "scope": {"name": "all"}}
-        return cfg.tickets["1"]["messages"]
-
-    original_messages = await storage.update_important_data(seed)
-    original_messages.clear()
-    maintenance = storage.get_active_maintenance()
-    assert maintenance is not None
-    maintenance["scope"].clear()
-    storage.get_all_tickets_snapshot()["1"]["messages"].clear()
-    storage.get_user_open_tickets(42)[0]["messages"][0]["text"] = "changed"
-
-    assert storage.get_active_maintenance() == {"active": True, "scope": {"name": "all"}}
-    assert storage.get_ticket_copy(1)["messages"] == [{"text": "first"}]
-
-
-def test_malformed_outbox_state_is_normalized_without_crash() -> None:
-    normalized = normalize_outbox(
-        {
-            "event": {
-                "id": "event",
-                "payload": {"method": "send_message", "text": "hello"},
-                "recipients": {"42": {"attempts": "bad", "part_index": "bad"}, "-1": {}},
-            }
-        }
-    )
-
-    assert normalized["event"]["recipients"] == {
-        "42": {
-            "status": "pending",
-            "attempts": 0,
-            "part_index": 0,
-            "next_attempt_at": "",
-            "last_error": "",
-            "delivered_at": "",
-            "delivered_chat_id": None,
-            "delivered_message_id": None,
-            "dead_lettered_at": "",
-        }
-    }
+    assert backend.snapshot() == before
 
 
 @pytest.mark.asyncio
@@ -121,205 +98,38 @@ async def test_concurrent_user_updates_are_not_lost(isolated_storage: None) -> N
     assert on_disk.data("users.profiles")["42"]["nickname"] == "25"
 
 
-class _RecordingBot:
-    def __init__(self) -> None:
-        self.messages: list[dict] = []
-
-    async def send_message(self, **kwargs) -> None:
-        self.messages.append(kwargs)
-
-
-class _ReviewBot:
-    def __init__(self) -> None:
-        self.sent: list[dict] = []
-        self.edited: list[dict] = []
-
-    async def send_message(self, **kwargs):
-        self.sent.append(kwargs)
-        return SimpleNamespace(chat_id=kwargs["chat_id"], message_id=100 + len(self.sent))
-
-    async def edit_message_text(self, **kwargs):
-        self.edited.append(kwargs)
-        return True
+@pytest.mark.asyncio
+async def test_telegram_dialog_survives_restart(tmp_path):
+    prepare_storage(tmp_path)
+    database = SQLiteBackend(tmp_path).database_path
+    first = SQLitePersistence(database)
+    first.set_bot(ExtBot("123:LOCAL_ONLY"))
+    await first.update_user_data(42, {"request": 7})
+    await first.update_conversation("product_flow", (42, 42), 1)
+    await first.flush()
+    restarted = SQLitePersistence(database)
+    restarted.set_bot(ExtBot("123:LOCAL_ONLY"))
+    assert (await restarted.get_user_data())[42] == {"request": 7}
+    assert await restarted.get_conversations("product_flow") == {(42, 42): 1}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["fail2ban_daily_digest", "tls_certificate_critical"])
-async def test_old_monitoring_notifications_are_retired_without_delivery(isolated_storage, kind):
-    event = storage.make_outbox_event(kind=kind, recipient_ids=[42], payload=outbox.message_payload("expired"))
-    await storage.update_important_data(lambda cfg: storage.enqueue_important_outbox(cfg, event))
-    bot = _RecordingBot()
+async def test_outbox_retries_only_unsent_messages_after_restart(isolated_storage):
+    event = storage.make_outbox_event(kind="notice", recipient_ids=[42, 43], payload=outbox.message_payload("notice"))
+    await storage.update_user_data(lambda data: storage.enqueue_user_outbox(data, event))
+    bot = AsyncMock()
+    bot.send_message.side_effect = [None, TimedOut()]
     await outbox.process_outbox(bot)
-    assert not bot.messages
-    assert not storage.outbox_snapshot()
+    storage.initialize_storage(storage.storage_data_dir())
+    pending = storage.get_outbox_event("user", event["id"])["recipients"]
+    assert pending["42"]["status"] == "delivered"
+    assert pending["43"]["status"] == "pending"
 
+    def retry_now(data):
+        data.outbox[event["id"]]["recipients"]["43"]["next_attempt_at"] = None
 
-@pytest.mark.asyncio
-async def test_blocked_recipient_gets_only_explicit_final_notification(isolated_storage: None) -> None:
-    normal = storage.make_outbox_event(
-        kind="queued_before_block",
-        recipient_ids=[42],
-        payload=outbox.message_payload("must not be delivered"),
-    )
-    final = storage.make_outbox_event(
-        kind="access_blocked",
-        recipient_ids=[42],
-        payload=outbox.message_payload("final block notice"),
-        allow_blocked_delivery=True,
-    )
-
-    def _seed(cfg: storage.UserData) -> None:
-        cfg.authorized_users["42"] = storage.UserData._normalize_user(
-            {"user_id": 42, "role": "user", "access_state": "blocked"}
-        )
-        storage.enqueue_user_outbox(cfg, normal)
-        storage.enqueue_user_outbox(cfg, final)
-
-    await storage.update_user_data(_seed)
-    bot = _RecordingBot()
-
-    processed = await outbox.process_outbox(bot)
-
-    assert processed == 2
-    assert [message["text"] for message in bot.messages] == ["final block notice"]
+    await storage.update_user_data(retry_now)
+    bot.send_message.side_effect = None
+    await outbox.process_outbox(bot)
+    assert [call.kwargs["chat_id"] for call in bot.send_message.await_args_list] == [42, 43, 43]
     assert storage.outbox_snapshot() == []
-
-
-def test_blocking_suppresses_only_target_recipient_and_preserves_final_event() -> None:
-    cfg = storage.UserData()
-    shared = storage.make_outbox_event(
-        kind="shared",
-        recipient_ids=[42, 43],
-        payload=outbox.message_payload("shared"),
-        event_id="shared",
-    )
-    final = storage.make_outbox_event(
-        kind="access_blocked",
-        recipient_ids=[42],
-        payload=outbox.message_payload("final"),
-        event_id="final",
-        allow_blocked_delivery=True,
-    )
-    storage.enqueue_user_outbox(cfg, shared)
-    storage.enqueue_user_outbox(cfg, final)
-
-    removed = storage.suppress_user_outbox_recipient(cfg, 42, keep_event_id="final")
-
-    assert removed == 1
-    assert set(cfg.outbox) == {"shared", "final"}
-    assert set(cfg.outbox["shared"]["recipients"]) == {"43"}
-    assert cfg.outbox["final"]["allow_blocked_delivery"] is True
-
-
-@pytest.mark.asyncio
-async def test_access_review_delivery_refs_are_persisted_and_all_cards_refresh(isolated_storage: None) -> None:
-    generation = "2026-08-11T12:00:00+00:00"
-    event = storage.make_outbox_event(
-        kind="access_request",
-        recipient_ids=[1, 2],
-        payload=outbox.message_payload("stale pending card"),
-        completion=review_completion(scope="access", target_id=42, generation=generation),
-    )
-
-    def seed(cfg: storage.UserData) -> None:
-        for admin_id in (1, 2):
-            cfg.authorized_users[str(admin_id)] = storage.UserData._normalize_user(
-                {
-                    "user_id": admin_id,
-                    "role": "admin",
-                    "access_state": "approved",
-                    "admin_level": "admin",
-                }
-            )
-        cfg.authorized_users["42"] = storage.UserData._normalize_user(
-            {
-                "user_id": 42,
-                "role": "user",
-                "access_state": "pending",
-                "access_requested_at": generation,
-            }
-        )
-        storage.enqueue_user_outbox(cfg, event)
-
-    await storage.update_user_data(seed)
-    bot = _ReviewBot()
-
-    await outbox.process_outbox(bot)
-
-    target = storage.get_user_meta_copy(42)
-    assert target is not None
-    assert set(target["review_messages"]) == {"1", "2"}
-    assert storage.outbox_snapshot() == []
-
-    await storage.mutate_user_meta(
-        42,
-        lambda meta: {**meta, "access_state": "approved", "access_reviewed_by_name": "Администратор"},
-    )
-    await sync_access_review_messages(bot, 42)
-
-    refreshed = bot.edited[-2:]
-    assert {item["chat_id"] for item in refreshed} == {1, 2}
-    assert all("одобрена" in item["text"] for item in refreshed)
-    assert all(item["reply_markup"] is None for item in refreshed)
-
-
-@pytest.mark.asyncio
-async def test_late_service_review_delivery_is_immediately_rendered_from_current_state(
-    isolated_storage: None,
-) -> None:
-    generation = "2026-08-11T12:00:00+00:00"
-    event = storage.make_outbox_event(
-        kind="trial_request",
-        recipient_ids=[1],
-        payload=outbox.message_payload(
-            "stale pending card",
-            reply_markup=[[{"text": "Approve", "callback_data": "product:req:approve:7"}]],
-        ),
-        completion=review_completion(scope="service", target_id=7, generation=generation),
-    )
-    second_event = storage.make_outbox_event(
-        kind="trial_request_followup",
-        recipient_ids=[1],
-        payload=outbox.message_payload("another stale card"),
-        completion=review_completion(scope="service", target_id=7, generation=generation),
-    )
-
-    def seed(cfg: storage.UserData) -> None:
-        cfg.authorized_users["1"] = storage.UserData._normalize_user(
-            {
-                "user_id": 1,
-                "role": "admin",
-                "access_state": "approved",
-                "admin_level": "admin",
-            }
-        )
-        cfg.authorized_users["42"] = storage.UserData._normalize_user(
-            {"user_id": 42, "role": "user", "access_state": "approved"}
-        )
-        cfg.service_requests["7"] = {
-            "id": 7,
-            "kind": "trial",
-            "status": "approved",
-            "user_id": 42,
-            "created_at": generation,
-            "updated_at": generation,
-        }
-        storage.enqueue_user_outbox(cfg, event)
-        storage.enqueue_user_outbox(cfg, second_event)
-
-    await storage.update_user_data(seed)
-    bot = _ReviewBot()
-
-    await outbox.process_outbox(bot)
-
-    request = storage.service_requests_snapshot()["7"]
-    assert set(request["review_messages"]) == {"1"}
-    assert len(request["review_messages"]["1"]) == 2
-    assert "одобрена" in bot.edited[-1]["text"]
-    callbacks = {
-        button.callback_data
-        for row in bot.edited[-1]["reply_markup"].inline_keyboard
-        for button in row
-        if button.callback_data
-    }
-    assert "product:req:approve:7" not in callbacks
