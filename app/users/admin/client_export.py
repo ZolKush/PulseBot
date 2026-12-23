@@ -6,12 +6,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from io import BytesIO
-from typing import Any
-
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.worksheet import Worksheet
+from typing import TYPE_CHECKING, Any
 
 from ...storage import CaptchaResult
 from ...tickets.operations import monthly_ticket_counts
@@ -27,6 +22,9 @@ from .export_rows import (
     panel_rows,
     request_rows,
 )
+
+if TYPE_CHECKING:
+    from openpyxl.worksheet.worksheet import Worksheet
 
 _ILLEGAL_XML_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 _FORMULA_PREFIXES = ("=", "+", "-", "@")
@@ -45,6 +43,9 @@ def _cell_value(value: object) -> str | int | datetime | None:
 
 
 def _populate_sheet(worksheet: Worksheet, headers: Sequence[str], rows: Rows) -> int:
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
     worksheet.append(tuple(headers))
     widths = [max(14, min(25, len(header) + 4)) for header in headers]
     alignment = Alignment(vertical="top", wrap_text=True)
@@ -89,6 +90,8 @@ def build_client_workbook(
     ticket_creations: Iterable[tuple[object, object]] = (),
 ) -> tuple[bytes, int, int]:
     """Return XLSX bytes plus the number of users (all roles) and requests."""
+
+    from openpyxl import Workbook
 
     workbook = Workbook()
     client_sheet = workbook.active

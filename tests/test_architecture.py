@@ -5,7 +5,11 @@ from __future__ import annotations
 import ast
 import sys
 from functools import cache
+from importlib.metadata import distribution
 from pathlib import Path
+
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -138,7 +142,18 @@ def test_removed_catch_all_namespaces_are_not_reintroduced() -> None:
 
 
 def test_monitoring_does_not_import_host_probe_or_process_apis() -> None:
-    forbidden = {"socket", "ssl", "subprocess", "psutil", "dns", "docker", "asyncssh", "paramiko"}
+    forbidden = {
+        "socket",
+        "ssl",
+        "subprocess",
+        "psutil",
+        "dns",
+        "docker",
+        "asyncssh",
+        "paramiko",
+        "aiodns",
+        "cryptography",
+    }
     assert not {
         (source, target)
         for source, target in _import_edges()
@@ -166,6 +181,40 @@ def test_installation_requirements_match_package_metadata() -> None:
     # The runtime file also pins transitive packages for the Docker image.
     assert set(project["dependencies"]) <= requirements("requirements.txt")
     assert requirements("requirements-dev.txt") == {"-r requirements.txt", *project["optional-dependencies"]["dev"]}
+
+
+def test_runtime_pins_match_imports_and_dependencies_on_this_platform() -> None:
+    project = tomllib.loads((PROJECT_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    roots = [Requirement(line) for line in project["dependencies"]]
+    imports = {target.split(".", 1)[0] for _, target in _import_edges()}
+    # ZoneInfo falls back to the tzdata distribution on systems without a timezone database.
+    modules = {"python-telegram-bot": "telegram", "python-dotenv": "dotenv", "tzdata": "zoneinfo"}
+    for root in roots:
+        assert modules.get(root.name, root.name.replace("-", "_")) in imports
+
+    pins = {}
+    for line in (APP_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        pin = Requirement(line)
+        if pin.marker is None or pin.marker.evaluate():
+            pins[canonicalize_name(pin.name)] = pin.specifier
+
+    # Walk from the bot's roots only. Dev packages in a shared venv must not justify runtime pins.
+    seen = set()
+    while roots:
+        requirement = roots.pop()
+        name = canonicalize_name(requirement.name)
+        for extra in requirement.extras or {""}:
+            if (name, extra) in seen:
+                continue
+            seen.add((name, extra))
+            package = distribution(name)
+            assert package.version in pins[name], name
+            for dependency in map(Requirement, package.requires or ()):
+                if dependency.marker is None or dependency.marker.evaluate({"extra": extra}):
+                    roots.append(dependency)
+    assert pins.keys() == {name for name, _ in seen}
 
 
 def test_docker_and_ci_use_the_same_python_version() -> None:

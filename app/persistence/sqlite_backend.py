@@ -15,12 +15,12 @@ from typing import Any
 
 from .errors import CommittedTransactionError, SchemaError, StorageConflictError
 from .io import decode_json, fsync_directory, secure_directory, tighten_file_permissions
-from .layout import STORE_SPECS, default_store_data
+from .layout import STORE_SPECS, ZABBIX_ALERTS_STORE, default_store_data
 from .locking import StateLock
 from .schema import validate_store_data
 from .snapshots import BackendSnapshot, StoreSnapshot
-from .sqlite_records import read_store, write_store
-from .sqlite_schema import DATABASE_FILENAME, INDEXED_STORES, SCHEMA_VERSION, create_schema
+from .sqlite_records import read_store, read_zabbix_alerts, write_store, write_zabbix_alerts
+from .sqlite_schema import ARCHIVE_TABLES, DATABASE_FILENAME, INDEXED_STORES, SCHEMA_VERSION, create_schema
 from .unit_of_work import JsonUnitOfWork
 
 
@@ -30,6 +30,8 @@ class SQLiteBackend:
     Construction and imports never create files. SQLite owns crash recovery;
     startup must still acquire the whole-process lock before calling snapshot.
     The rollback journal with synchronous EXTRA also syncs journal deletion.
+    After startup validation, runtime_only restricts snapshots and commits to
+    active data. Read-only inspection always checks the complete v1 layout.
     """
 
     def __init__(
@@ -39,6 +41,7 @@ class SQLiteBackend:
         database_path: Path | str | None = None,
         busy_timeout: float = 5,
         failpoint: Callable[[str], None] | None = None,
+        runtime_only: bool = False,
     ) -> None:
         self.data_root = Path(data_root).resolve()
         self.database_path = (
@@ -48,26 +51,14 @@ class SQLiteBackend:
             raise ValueError("SQLite busy_timeout must be greater than zero and at most 60 seconds")
         self.busy_timeout = busy_timeout
         self._failpoint = failpoint
+        self._runtime_only = runtime_only
 
     def exists(self) -> bool:
         # A malformed or partial target must be inspected, never replaced.
         return self.database_path.exists()
 
-    def has_pending_transactions(self) -> bool:
-        journal = Path(str(self.database_path) + "-journal")
-        return journal.is_file() and journal.stat().st_size > 0
-
-    def recover(self) -> list[str]:
-        self.snapshot()
-        return []
-
-    def verify_recovery(self) -> list[str]:
-        """Read-only verification; a hot journal is deliberately not recovered."""
-
-        self.inspect()
-        return []
-
     def inspect(self) -> BackendSnapshot:
+        """Check all stores without recovering a hot journal."""
         return self._read_snapshot(read_only=True)
 
     def snapshot(self) -> BackendSnapshot:
@@ -77,7 +68,7 @@ class SQLiteBackend:
         with contextlib.closing(self.connect(read_only=read_only)) as connection:
             connection.execute("BEGIN")
             try:
-                result = self._load(connection)
+                result = self._load(connection, runtime_only=self._runtime_only and not read_only)
             finally:
                 connection.rollback()
             return result
@@ -147,6 +138,8 @@ class SQLiteBackend:
         unknown = sorted(set(changes) - set(STORE_SPECS))
         if unknown:
             raise SchemaError(f"unknown stores in commit: {unknown}")
+        if self._runtime_only and changes.keys() & ARCHIVE_TABLES.keys():
+            raise SchemaError("archived monitoring stores are read-only")
         # Validate the whole mutation before acquiring the SQL writer lock.
         for name, data in changes.items():
             validate_store_data(name, 1, data)
@@ -155,7 +148,7 @@ class SQLiteBackend:
             committed = False
             tx_id = ""
             try:
-                current = self._load(connection)
+                current = self._load(connection, runtime_only=self._runtime_only)
                 if current.revision != base_revision:
                     raise StorageConflictError(
                         f"stale storage revision {base_revision}; current revision is {current.revision}"
@@ -166,7 +159,10 @@ class SQLiteBackend:
                     return current
                 tx_id = uuid.uuid4().hex
                 for name, data in effective.items():
-                    write_store(connection, name, data)
+                    if self._runtime_only and name == ZABBIX_ALERTS_STORE:
+                        write_zabbix_alerts(connection, data)
+                    else:
+                        write_store(connection, name, data)
                     next_id = data["next_id"] if name in INDEXED_STORES else None
                     connection.execute(
                         "UPDATE store_revisions SET revision=revision+1, next_id=? WHERE store_name=?", (next_id, name)
@@ -175,7 +171,7 @@ class SQLiteBackend:
                 connection.execute(
                     "UPDATE storage_metadata SET revision=revision+1, transaction_id=? WHERE singleton=1", (tx_id,)
                 )
-                result = self._load(connection)
+                result = self._load(connection, runtime_only=self._runtime_only)
                 self._checkpoint("before_commit")
                 connection.commit()
                 committed = True
@@ -209,7 +205,7 @@ class SQLiteBackend:
             raise
         return connection
 
-    def _load(self, connection: sqlite3.Connection) -> BackendSnapshot:
+    def _load(self, connection: sqlite3.Connection, *, runtime_only: bool = False) -> BackendSnapshot:
         try:
             row = connection.execute(
                 "SELECT schema_version, revision, transaction_id, migration FROM storage_metadata WHERE singleton=1"
@@ -232,10 +228,15 @@ class SQLiteBackend:
                 raise SchemaError("SQLite store set mismatch")
             stores = {}
             for name, (version, next_id) in versions.items():
-                data = read_store(connection, name, next_id)
-                validate_store_data(name, version, data)
-                if version < 1 or version > revision:
+                if not isinstance(version, int) or version < 1 or version > revision:
                     raise SchemaError(f"invalid SQLite store revision: {name}")
+                if runtime_only and name in ARCHIVE_TABLES:
+                    continue
+                if runtime_only and name == ZABBIX_ALERTS_STORE:
+                    data = read_zabbix_alerts(connection)
+                else:
+                    data = read_store(connection, name, next_id)
+                validate_store_data(name, version, data)
                 stores[name] = StoreSnapshot(name, version, data)
             return BackendSnapshot(revision, tx_id, stores, migration)
         except sqlite3.DatabaseError as exc:

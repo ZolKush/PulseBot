@@ -18,6 +18,10 @@ LAYOUT_FILE = "storage_layout.json"
 TRANSACTIONS_DIR = ".transactions"
 STATE_LOCK_FILE = "runtime/state.lock"
 
+# Keep the v1 storage address across upgrades so open events are not announced twice.
+ZABBIX_ALERTS_STORE = "monitoring.node_status_cache"
+ZABBIX_ALERTS_KEY = "maintbot:zabbix_problem_alerts:v1"
+
 
 def _mapping_default() -> dict[str, Any]:
     return {}
@@ -100,7 +104,7 @@ _STORE_SPECS = (
     StoreSpec("audit.events", "audit/events.json", _sequence_default, _require_sequence),
     StoreSpec("monitoring.dns_cache", "monitoring/dns_cache.json", _mapping_default, _require_mapping),
     StoreSpec(
-        "monitoring.node_status_cache",
+        ZABBIX_ALERTS_STORE,
         "monitoring/node_status_cache.json",
         _mapping_default,
         _require_mapping,
@@ -132,6 +136,8 @@ __all__ = [
     "STORE_SPECS",
     "TRANSACTIONS_DIR",
     "TRANSACTION_SCHEMA_VERSION",
+    "ZABBIX_ALERTS_KEY",
+    "ZABBIX_ALERTS_STORE",
     "StoreSpec",
     "default_store_data",
 ]

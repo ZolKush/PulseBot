@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 
 from app.persistence.errors import CommittedTransactionError, SchemaError, StorageConflictError
-from app.persistence.layout import STORE_SPECS, default_store_data
+from app.persistence.facade import StorageFacade
+from app.persistence.layout import STORE_SPECS, ZABBIX_ALERTS_KEY, ZABBIX_ALERTS_STORE, default_store_data
 from app.persistence.sqlite_backend import SQLiteBackend
 from app.persistence.sqlite_records import read_store, write_store
-from app.persistence.sqlite_schema import create_schema
+from app.persistence.sqlite_schema import ARCHIVE_TABLES, create_schema
 
 
 def test_construction_and_missing_inspection_create_no_files(tmp_path: Path) -> None:
@@ -53,6 +54,69 @@ def test_bootstrap_preserves_explicit_migration_metadata_and_alternate_path(tmp_
     assert backend.database_path == target
     assert result.migration == {"source": "split-json"}
     assert result.transaction_id == "migration-1"
+
+
+@pytest.mark.asyncio
+async def test_live_updates_only_read_and_write_the_zabbix_record(tmp_path: Path, monkeypatch) -> None:
+    backend = SQLiteBackend(tmp_path)
+    stores = default_store_data()
+    for name in (*ARCHIVE_TABLES, ZABBIX_ALERTS_STORE):
+        stores[name] = {"old": {"value": name}}
+    before = backend.bootstrap(stores=stores)
+    facade = StorageFacade()
+    facade.initialize(tmp_path)
+
+    queries = []
+    connect = SQLiteBackend.connect
+
+    def trace(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(queries.append)
+        return connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SQLiteBackend, "connect", trace)
+        await facade.update_user_data(lambda data: data.product_settings.update(standard_price_rub=123))
+        await facade.update_important_data(lambda data: data.zabbix_alerts.update(queued_event_ids=["1"]))
+        revision = facade.revision()
+        await facade.update_important_data(lambda data: data.zabbix_alerts.update(queued_event_ids=["1"]))
+        assert facade.revision() == revision
+        saved = []
+        await facade.update_important_data(lambda data: saved.append(data.zabbix_alerts.copy()))
+        assert saved == [{"queued_event_ids": ["1"]}]
+        await facade.update_important_data(lambda data: data.zabbix_alerts.clear())
+
+    reads = [sql for sql in queries if sql.startswith("SELECT ")]
+    assert not any(table in sql for sql in reads for table in ARCHIVE_TABLES.values())
+    node_reads = [sql for sql in reads if "node_status_cache" in sql]
+    assert node_reads and all(ZABBIX_ALERTS_KEY in sql for sql in node_reads)
+    after = backend.inspect()
+    for name in ARCHIVE_TABLES:
+        assert after.stores[name] == before.stores[name]
+    assert after.data(ZABBIX_ALERTS_STORE) == stores[ZABBIX_ALERTS_STORE]
+    assert after.stores[ZABBIX_ALERTS_STORE].revision == 3
+
+
+def test_archived_data_still_validated_at_startup(tmp_path: Path) -> None:
+    backend = SQLiteBackend(tmp_path)
+    backend.bootstrap()
+    with contextlib.closing(backend.connect()) as connection:
+        connection.execute("INSERT INTO dns_cache VALUES ('old', 'invalid')")
+    with pytest.raises(SchemaError, match="invalid SQLite payload"):
+        StorageFacade().initialize(tmp_path)
+
+
+def test_live_writes_reject_archived_keys_and_stale_revisions(tmp_path: Path) -> None:
+    backend = SQLiteBackend(tmp_path)
+    backend.bootstrap()
+    live = SQLiteBackend(tmp_path, runtime_only=True)
+    for name in (*ARCHIVE_TABLES, ZABBIX_ALERTS_STORE):
+        with pytest.raises(SchemaError):
+            live.commit(base_revision=1, changes={name: {"old": {}}})
+    before = backend.commit(base_revision=1, changes={"monitoring.dns_cache": {"old": {}}})
+    with pytest.raises(StorageConflictError, match="stale storage revision"):
+        live.commit(base_revision=1, changes={ZABBIX_ALERTS_STORE: {ZABBIX_ALERTS_KEY: {}}})
+    assert live.inspect() == before
 
 
 def test_multi_entity_unit_of_work_is_one_revision_and_uses_relational_rows(tmp_path: Path) -> None:
@@ -202,8 +266,7 @@ def test_inspection_is_read_only_and_rejects_unknown_schema(tmp_path: Path) -> N
     backend = SQLiteBackend(tmp_path)
     backend.bootstrap()
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()}
-    backend.inspect()
-    backend.verify_recovery()
+    assert backend.inspect().revision == 1
     assert {path.name: path.read_bytes() for path in tmp_path.iterdir() if path.is_file()} == before
     with sqlite3.connect(backend.database_path) as connection:
         connection.execute("UPDATE storage_metadata SET schema_version=99")

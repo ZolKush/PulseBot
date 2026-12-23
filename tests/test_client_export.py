@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from types import SimpleNamespace
@@ -20,6 +22,18 @@ from app.users.staff import STAFF_DISPLAY_TITLE_ALIAS, STAFF_TITLE_LEAD
 from tests.product_support import _admin, _callback_names, _callback_update, _user
 
 _CALLBACK = "users:export:xlsx"
+
+
+def test_bot_startup_does_not_load_excel() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; from app.bot.application import build_application; "
+            "build_application(); assert 'openpyxl' not in sys.modules",
+        ],
+        check=True,
+    )
 
 
 def _update(uid: int = 1):

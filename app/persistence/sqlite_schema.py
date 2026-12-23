@@ -4,10 +4,18 @@ from __future__ import annotations
 
 import sqlite3
 
+from .layout import ZABBIX_ALERTS_STORE
+
 SCHEMA_VERSION = 1
 DATABASE_FILENAME = "maintbot.sqlite3"
 
 # Table names are fixed identifiers, never derived from external input.
+ARCHIVE_TABLES = {
+    "monitoring.dns_cache": "dns_cache",
+    "monitoring.docker_cache": "docker_cache",
+    "monitoring.tls_state": "tls_state",
+    "monitoring.fail2ban_cursors": "fail2ban_cursors",
+}
 MAPPING_TABLES = {
     "users.profiles": "user_profiles",
     "access.grants": "access_grants",
@@ -15,11 +23,8 @@ MAPPING_TABLES = {
     "subscriptions.requests": "subscription_requests",
     "support.tickets": "tickets",
     "messaging.outbox": "outbox_events",
-    "monitoring.dns_cache": "dns_cache",
-    "monitoring.node_status_cache": "node_status_cache",
-    "monitoring.docker_cache": "docker_cache",
-    "monitoring.tls_state": "tls_state",
-    "monitoring.fail2ban_cursors": "fail2ban_cursors",
+    ZABBIX_ALERTS_STORE: "node_status_cache",
+    **ARCHIVE_TABLES,
 }
 DOCUMENT_TABLES = {
     "subscriptions.billing_settings": "billing_settings",
@@ -75,6 +80,7 @@ def create_schema(connection: sqlite3.Connection) -> None:
 
 
 __all__ = [
+    "ARCHIVE_TABLES",
     "DATABASE_FILENAME",
     "DOCUMENT_TABLES",
     "INDEXED_STORES",

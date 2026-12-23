@@ -50,15 +50,17 @@ class StorageFacade:
             user = user_data_from_uow(uow)
             important = important_data_from_uow(uow)
             revision = uow.current_snapshot.revision
+        # Startup validates all v1 records. Subsequent updates only need the live stores.
+        runtime = SQLiteBackend(backend.data_root, runtime_only=True)
         captcha = None
         if captcha_enabled is not None:
-            store = CaptchaStore(backend.connect)
+            store = CaptchaStore(runtime.connect)
             store.initialize(user.authorized_users.keys(), enabled=captcha_enabled)
             if captcha_enabled:
                 captcha = store
         with self._publish_lock:
             self._captcha = captcha
-            self._backend = backend
+            self._backend = runtime
             self._user = user
             self._important = important
             self._revision = revision

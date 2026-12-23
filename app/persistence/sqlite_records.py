@@ -12,6 +12,7 @@ from typing import Any
 
 from .errors import SchemaError
 from .io import decode_json
+from .layout import ZABBIX_ALERTS_KEY
 from .sqlite_schema import DOCUMENT_TABLES, INDEX_FIELDS, INDEXED_STORES, MAPPING_TABLES
 
 
@@ -21,6 +22,27 @@ def _encode(value: Any) -> str:
 
 def _decode(value: str) -> Any:
     return decode_json(value, source="SQLite payload")
+
+
+def read_zabbix_alerts(connection: sqlite3.Connection) -> dict[str, Any]:
+    row = connection.execute(
+        "SELECT payload FROM node_status_cache WHERE record_key=?", (ZABBIX_ALERTS_KEY,)
+    ).fetchone()
+    return {} if row is None else {ZABBIX_ALERTS_KEY: _decode(row[0])}
+
+
+def write_zabbix_alerts(connection: sqlite3.Connection, data: dict[str, Any]) -> None:
+    # A full mapping sync would delete unrelated pre-Zabbix records.
+    if data.keys() - {ZABBIX_ALERTS_KEY}:
+        raise SchemaError("unexpected key in Zabbix alert state")
+    if not data:
+        connection.execute("DELETE FROM node_status_cache WHERE record_key=?", (ZABBIX_ALERTS_KEY,))
+        return
+    connection.execute(
+        "INSERT INTO node_status_cache(record_key, payload) VALUES (?, ?) "
+        "ON CONFLICT(record_key) DO UPDATE SET payload=excluded.payload",
+        (ZABBIX_ALERTS_KEY, _encode(data[ZABBIX_ALERTS_KEY])),
+    )
 
 
 def read_store(connection: sqlite3.Connection, name: str, next_id: int | None) -> Any:
@@ -153,4 +175,4 @@ def _write_histories(connection: sqlite3.Connection, histories: dict[str, Any]) 
     )
 
 
-__all__ = ["read_store", "write_store"]
+__all__ = ["read_store", "read_zabbix_alerts", "write_store", "write_zabbix_alerts"]

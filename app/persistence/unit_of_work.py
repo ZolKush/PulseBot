@@ -8,7 +8,8 @@ from types import TracebackType
 from typing import Any, Protocol
 
 from .errors import CommittedTransactionError, PreparedTransactionError
-from .repositories import DocumentRepository, IndexedRepository, ListRepository, MappingRepository
+from .layout import ZABBIX_ALERTS_STORE
+from .repositories import IndexedRepository, ListRepository, MappingRepository
 from .snapshots import BackendSnapshot
 
 
@@ -25,18 +26,14 @@ class JsonUnitOfWork:
     access: MappingRepository
     subscriptions: MappingRepository
     service_requests: IndexedRepository
-    billing_settings: DocumentRepository
-    help_and_contacts: DocumentRepository
+    billing_settings: MappingRepository
+    help_and_contacts: MappingRepository
     tickets: IndexedRepository
     ticket_messages: MappingRepository
-    maintenance: DocumentRepository
+    maintenance: MappingRepository
     outbox: MappingRepository
     audit: ListRepository
-    dns_cache: MappingRepository
     node_status_cache: MappingRepository
-    docker_cache: MappingRepository
-    tls_state: MappingRepository
-    fail2ban_cursors: MappingRepository
 
     _MAPPING_STORES = {
         "profiles": "users.profiles",
@@ -44,20 +41,14 @@ class JsonUnitOfWork:
         "subscriptions": "subscriptions.accounts",
         "ticket_messages": "support.ticket_messages",
         "outbox": "messaging.outbox",
-        "dns_cache": "monitoring.dns_cache",
-        "node_status_cache": "monitoring.node_status_cache",
-        "docker_cache": "monitoring.docker_cache",
-        "tls_state": "monitoring.tls_state",
-        "fail2ban_cursors": "monitoring.fail2ban_cursors",
+        "node_status_cache": ZABBIX_ALERTS_STORE,
+        "billing_settings": "subscriptions.billing_settings",
+        "help_and_contacts": "settings.help_and_contacts",
+        "maintenance": "maintenance.state",
     }
     _INDEXED_STORES = {
         "service_requests": "subscriptions.requests",
         "tickets": "support.tickets",
-    }
-    _DOCUMENT_STORES = {
-        "billing_settings": "subscriptions.billing_settings",
-        "help_and_contacts": "settings.help_and_contacts",
-        "maintenance": "maintenance.state",
     }
 
     def __init__(self, backend: BackendProtocol) -> None:
@@ -153,22 +144,17 @@ class JsonUnitOfWork:
         self._rolled_back = True
 
     @property
-    def base_revision(self) -> int:
-        return self._require_active().revision
-
-    @property
     def current_snapshot(self) -> BackendSnapshot:
         return self._require_active()
 
     def _open(self, snapshot: BackendSnapshot) -> None:
         self._snapshot = snapshot
-        self._original = {name: snapshot.data(name) for name in snapshot.stores}
+        names = (*self._MAPPING_STORES.values(), *self._INDEXED_STORES.values(), "audit.events")
+        self._original = {name: snapshot.data(name) for name in names}
         for attribute, store_name in self._MAPPING_STORES.items():
             setattr(self, attribute, MappingRepository(self._original[store_name]))
         for attribute, store_name in self._INDEXED_STORES.items():
             setattr(self, attribute, IndexedRepository(self._original[store_name]))
-        for attribute, store_name in self._DOCUMENT_STORES.items():
-            setattr(self, attribute, DocumentRepository(self._original[store_name]))
         self.audit = ListRepository(self._original["audit.events"])
         self._entered = True
 
@@ -180,9 +166,6 @@ class JsonUnitOfWork:
         for attribute, store_name in self._INDEXED_STORES.items():
             indexed_repository: IndexedRepository = getattr(self, attribute)
             exports[store_name] = indexed_repository.export()
-        for attribute, store_name in self._DOCUMENT_STORES.items():
-            document_repository: DocumentRepository = getattr(self, attribute)
-            exports[store_name] = document_repository.export()
         exports["audit.events"] = self.audit.export()
         return {name: data for name, data in exports.items() if data != self._original[name]}
 

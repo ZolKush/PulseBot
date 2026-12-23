@@ -50,8 +50,7 @@ class ManagedJobQueue(JobQueue):
             logger.info("Cancelling %s background jobs during shutdown", len(pending))
             for task in pending:
                 task.cancel()
-            # Await finally blocks: subprocesses, sockets, and in-flight atomic
-            # storage commits must settle before PTB persistence is flushed.
+            # Finish cancellation cleanup and atomic commits before flushing PTB persistence.
             await asyncio.gather(*pending, return_exceptions=True)
         if self.scheduler.running:
             await super().stop(wait=wait)

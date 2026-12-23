@@ -15,12 +15,6 @@ class MappingRepository:
         value = self._items.get(str(key))
         return copy.deepcopy(value)
 
-    def require(self, key: str | int) -> Any:
-        normalized = str(key)
-        if normalized not in self._items:
-            raise KeyError(normalized)
-        return copy.deepcopy(self._items[normalized])
-
     def put(self, key: str | int, value: Any) -> None:
         self._items[str(key)] = copy.deepcopy(value)
 
@@ -30,9 +24,6 @@ class MappingRepository:
 
     def replace(self, values: Mapping[str, Any]) -> None:
         self._items = copy.deepcopy(dict(values))
-
-    def items(self) -> list[tuple[str, Any]]:
-        return [(key, copy.deepcopy(value)) for key, value in self._items.items()]
 
     def export(self) -> dict[str, Any]:
         return copy.deepcopy(self._items)
@@ -48,10 +39,6 @@ class IndexedRepository(MappingRepository):
             raise ValueError("indexed repository requires an items object")
         super().__init__(items)
         self._next_id = next_id
-
-    @property
-    def next_id(self) -> int:
-        return self._next_id
 
     def allocate_id(self) -> int:
         self._next_id += 1
@@ -83,9 +70,6 @@ class ListRepository:
     def append(self, value: Any) -> None:
         self._items.append(copy.deepcopy(value))
 
-    def values(self) -> list[Any]:
-        return copy.deepcopy(self._items)
-
     def replace(self, values: Iterable[Any]) -> None:
         self._items = copy.deepcopy(list(values))
 
@@ -93,25 +77,7 @@ class ListRepository:
         return copy.deepcopy(self._items)
 
 
-class DocumentRepository:
-    def __init__(self, data: Mapping[str, Any]) -> None:
-        self._data = copy.deepcopy(dict(data))
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return copy.deepcopy(self._data.get(key, default))
-
-    def set(self, key: str, value: Any) -> None:
-        self._data[key] = copy.deepcopy(value)
-
-    def replace(self, value: Mapping[str, Any]) -> None:
-        self._data = copy.deepcopy(dict(value))
-
-    def export(self) -> dict[str, Any]:
-        return copy.deepcopy(self._data)
-
-
 __all__ = [
-    "DocumentRepository",
     "IndexedRepository",
     "ListRepository",
     "MappingRepository",

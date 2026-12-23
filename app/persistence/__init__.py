@@ -14,10 +14,11 @@ from .errors import (
     SchemaError,
     StorageConflictError,
 )
-from .interfaces import UnitOfWork
 from .snapshots import BackendSnapshot, StoreSnapshot
 from .sqlite_backend import SQLiteBackend
 from .unit_of_work import JsonUnitOfWork
+
+UnitOfWork = JsonUnitOfWork
 
 __all__ = [
     "BackendSnapshot",
