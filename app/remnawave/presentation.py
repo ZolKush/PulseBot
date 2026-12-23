@@ -22,7 +22,7 @@ def _traffic(value: object, *, limit: bool = False) -> str:
     return "—"
 
 
-def _hwid_limit(cache: dict[str, Any]) -> str:
+def hwid_limit_label(cache: dict[str, Any]) -> str:
     limit = cache.get("hwid_limit")
     if limit is not None:
         return "без лимита" if limit == 0 else str(limit)
@@ -53,7 +53,7 @@ def subscription_details(meta: dict[str, Any]) -> list[str]:
         f"• Состояние подписки: <b>{status}</b>",
         f"• Трафик: <b>{_traffic(cache.get('traffic_used'))} / {_traffic(cache.get('traffic_limit'), limit=True)}</b>",
         f"• Зарегистрировано устройств: <b>{html_escape(str(cache.get('hwid_count', '—')))}</b> · "
-        f"лимит: <b>{html_escape(_hwid_limit(cache))}</b>",
+        f"лимит: <b>{html_escape(hwid_limit_label(cache))}</b>",
     ]
     if not availability.is_fresh() or issue:
         lines.append("Показаны последние сохранённые сведения.")

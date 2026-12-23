@@ -18,7 +18,7 @@ from .aggregate_mapping import (
     user_data_from_uow,
 )
 from .aggregates import ImportantData, UpdateAborted, UserData
-from .captcha import CaptchaStatus, CaptchaStore
+from .captcha import CaptchaResult, CaptchaStatus, CaptchaStore
 from .errors import PersistenceError
 from .normalization import normalize_outbox
 from .sqlite_backend import SQLiteBackend
@@ -70,9 +70,15 @@ class StorageFacade:
             raise StorageNotInitializedError("CAPTCHA storage is inactive")
         return self._captcha
 
-    async def captcha_status(self, user_id: int) -> CaptchaStatus:
+    def _captcha_reader(self) -> CaptchaStore:
         backend = self._require_backend()
-        return await CaptchaStore(lambda: backend.connect(read_only=True)).status(user_id)
+        return CaptchaStore(lambda: backend.connect(read_only=True))
+
+    async def captcha_status(self, user_id: int) -> CaptchaStatus:
+        return await self._captcha_reader().status(user_id)
+
+    async def captcha_passes(self) -> dict[int, CaptchaResult]:
+        return await self._captcha_reader().passes()
 
     def is_initialized(self) -> bool:
         return self._backend is not None
@@ -188,6 +194,15 @@ class StorageFacade:
             return {
                 key: copy.deepcopy(value) for key, value in self._important.tickets.items() if isinstance(value, dict)
             }
+
+    def ticket_creations(self) -> list[tuple[object, object]]:
+        """Snapshot quota inputs without copying ticket conversations or attachments."""
+        with self._publish_lock:
+            return [
+                (ticket.get("user_id"), ticket.get("created_at"))
+                for ticket in self._important.tickets.values()
+                if isinstance(ticket, dict)
+            ]
 
     def user_open_tickets(self, user_id: int) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []

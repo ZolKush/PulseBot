@@ -13,24 +13,25 @@ from ...persistence.errors import PersistenceError
 from ...runtime.logging import logger
 from ...storage import get_captcha_status
 from ..states import ADMIN_PICK
-from ..views import USER_FILTER_ALL, USER_FILTERS, format_user_card, users_list_kb, users_list_title
-
-_CAPTCHA_LABELS = {
-    "verified": "✅ Пройдена",
-    "exempt": "Проверка не требовалась",
-    "unverified": "Нет подтверждения",
-}
+from ..views import (
+    USER_FILTER_ALL,
+    USER_FILTERS,
+    captcha_status_label,
+    format_user_card,
+    users_list_kb,
+    users_list_title,
+)
 
 
 async def render_user_card(meta: dict[str, Any]) -> str:
-    label = "Статус недоступен"
+    status = None
     user_id = meta.get("user_id")
     if isinstance(user_id, int):
         try:
-            label = _CAPTCHA_LABELS[await get_captcha_status(user_id)]
+            status = await get_captcha_status(user_id)
         except PersistenceError:
             logger.warning("Could not read CAPTCHA status for administrative user card")
-    return format_user_card(meta, captcha_label=label)
+    return format_user_card(meta, captcha_label=captcha_status_label(status))
 
 
 def conversation_data(context: ContextTypes.DEFAULT_TYPE) -> dict[Any, Any]:

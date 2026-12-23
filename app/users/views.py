@@ -237,6 +237,14 @@ def confirm_access_kb(uid: int, *, desired_state: str, current_state: str) -> In
     )
 
 
+def captcha_status_label(status: str | None) -> str:
+    return {
+        "verified": "✅ Пройдена",
+        "exempt": "Проверка не требовалась",
+        "unverified": "Нет подтверждения",
+    }.get(status or "", "Статус недоступен")
+
+
 def format_user_card(meta: dict[str, Any], *, captcha_label: str = "Статус недоступен") -> str:
     uid = meta.get("user_id", "-")
     role = meta.get("role", "user")

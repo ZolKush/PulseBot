@@ -76,7 +76,7 @@ def administration_markup(meta: dict[str, Any]) -> InlineKeyboardMarkup:
             ]
         )
     if is_owner_meta(meta):
-        rows.append([InlineKeyboardButton("📊 Выгрузить клиентов", callback_data="users:export:xlsx")])
+        rows.append([InlineKeyboardButton("📊 Выгрузить пользователей", callback_data="users:export:xlsx")])
         if SETTINGS.REMNAWAVE_BASE_URL and meta.get("access_state") == "approved" and meta.get("enabled"):
             rows.append([InlineKeyboardButton("⚙️ RemnaWave", callback_data="rw:home")])
     rows.append([InlineKeyboardButton("🏠 Меню", callback_data="menu:home")])

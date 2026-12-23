@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import DATA_DIR
 from .persistence.aggregates import ImportantData, UpdateAborted, UserData
+from .persistence.captcha import CaptchaResult
 from .persistence.facade import StorageFacade, StorageNotInitializedError
 from .persistence.operations import (
     append_audit_entry,
@@ -88,9 +89,11 @@ get_active_maintenance = _FACADE.active_maintenance
 get_scheduled_maintenance = _FACADE.scheduled_maintenance
 get_ticket_copy = _FACADE.ticket
 get_all_tickets_snapshot = _FACADE.all_tickets
+ticket_creations_snapshot = _FACADE.ticket_creations
 get_user_open_tickets = _FACADE.user_open_tickets
 get_admin_name_by_id = _FACADE.admin_name
 get_captcha_status = _FACADE.captcha_status
+captcha_passes_snapshot = _FACADE.captcha_passes
 outbox_snapshot = _FACADE.outbox
 get_outbox_event = _FACADE.outbox_event
 mutate_user_meta = _FACADE.mutate_user_meta
@@ -132,6 +135,7 @@ async def set_ticket_record(ticket_id: int, payload: dict[str, Any]) -> dict[str
 
 
 __all__ = [
+    "CaptchaResult",
     "ImportantData",
     "StorageNotInitializedError",
     "UpdateAborted",
@@ -142,6 +146,7 @@ __all__ = [
     "captcha_claim",
     "captcha_cleanup",
     "captcha_finish",
+    "captcha_passes_snapshot",
     "captcha_session",
     "enqueue_important_outbox",
     "enqueue_user_outbox",
@@ -168,6 +173,7 @@ __all__ = [
     "storage_data_dir",
     "storage_revision",
     "suppress_user_outbox_recipient",
+    "ticket_creations_snapshot",
     "update_important_data",
     "update_user_data",
 ]

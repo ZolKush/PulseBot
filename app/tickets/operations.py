@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, cast
 
@@ -33,29 +34,43 @@ def _safe_int(value: object) -> int:
         return 0
 
 
+def _month_bounds(now: datetime) -> tuple[datetime, datetime]:
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_month = (
+        month_start.replace(year=now.year + 1, month=1) if now.month == 12 else month_start.replace(month=now.month + 1)
+    )
+    return month_start, next_month
+
+
+def _in_month(value: object, start: datetime, end: datetime) -> bool:
+    timestamp = str(value or "").strip()
+    if timestamp.endswith("Z"):
+        timestamp = timestamp[:-1] + "+00:00"
+    try:
+        created_at = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return False
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=start.tzinfo)
+    return start <= created_at < end
+
+
+def monthly_ticket_counts(creations: Iterable[tuple[object, object]], now: datetime) -> Counter[int]:
+    start, end = _month_bounds(now)
+    return Counter(_safe_int(uid) for uid, timestamp in creations if _in_month(timestamp, start, end))
+
+
 def monthly_ticket_reset_at(
     tickets: dict[str, Any], *, user_id: int, limit: int | None, now: datetime
 ) -> datetime | None:
     if limit is None:
         return None
-    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    next_month = (
-        month_start.replace(year=now.year + 1, month=1) if now.month == 12 else month_start.replace(month=now.month + 1)
-    )
+    month_start, next_month = _month_bounds(now)
     used = 0
     for ticket in tickets.values():
         if not isinstance(ticket, dict) or _safe_int(ticket.get("user_id")) != user_id:
             continue
-        timestamp = str(ticket.get("created_at") or "").strip()
-        if timestamp.endswith("Z"):
-            timestamp = timestamp[:-1] + "+00:00"
-        try:
-            created_at = datetime.fromisoformat(timestamp)
-        except ValueError:
-            continue
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=now.tzinfo)
-        if month_start <= created_at < next_month:
+        if _in_month(ticket.get("created_at"), month_start, next_month):
             used += 1
             if used >= limit:
                 return next_month
@@ -204,4 +219,4 @@ async def create_ticket(
         raise (failure or TicketFlowError("creation_aborted")) from None
 
 
-__all__ = ["TicketFlowError", "TicketQuotaReached", "create_ticket", "monthly_ticket_reset_at"]
+__all__ = ["TicketFlowError", "TicketQuotaReached", "create_ticket", "monthly_ticket_counts", "monthly_ticket_reset_at"]

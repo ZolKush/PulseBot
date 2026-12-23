@@ -9,7 +9,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable
 from contextlib import closing
-from typing import Literal, TypeVar
+from typing import Literal, NamedTuple, TypeVar
 
 from .errors import PersistenceError
 
@@ -28,6 +28,11 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS captcha_sessions_expiry ON captcha_sessions(expires_at)",
     "CREATE INDEX IF NOT EXISTS captcha_tokens_expiry ON captcha_tokens(expires_at)",
 )
+
+
+class CaptchaResult(NamedTuple):
+    status: CaptchaStatus = "unverified"
+    verified_at: int | None = None
 
 
 class CaptchaStore:
@@ -85,20 +90,27 @@ class CaptchaStore:
 
         return await self._run(read, write=False)
 
-    async def status(self, user_id: int) -> CaptchaStatus:
-        def read(db: sqlite3.Connection, _now: int) -> CaptchaStatus:
+    async def passes(self, *, user_id: int | None = None) -> dict[int, CaptchaResult]:
+        """Read one card or the entire export without initializing CAPTCHA tables."""
+
+        def read(db: sqlite3.Connection, _now: int) -> dict[int, CaptchaResult]:
             table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='captcha_passes'").fetchone()
             if table is None:
-                return "unverified"
-            row = db.execute("SELECT verified_at FROM captcha_passes WHERE user_id=?", (user_id,)).fetchone()
-            if row is None:
-                return "unverified"
-            return "verified" if row[0] is not None else "exempt"
+                return {}
+            sql = "SELECT user_id, verified_at FROM captcha_passes"
+            rows = db.execute(sql) if user_id is None else db.execute(sql + " WHERE user_id=?", (user_id,))
+            return {
+                uid: CaptchaResult("verified" if verified_at is not None else "exempt", verified_at)
+                for uid, verified_at in rows
+            }
 
         try:
             return await self._run(read, write=False)
         except sqlite3.Error as error:
             raise PersistenceError("Could not read CAPTCHA status") from error
+
+    async def status(self, user_id: int) -> CaptchaStatus:
+        return (await self.passes(user_id=user_id)).get(user_id, CaptchaResult()).status
 
     async def session(self, user_id: int) -> str:
         def issue(db: sqlite3.Connection, now: int) -> str:
