@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..bot.guards import authorized_ids
-from ..messaging.outbox import message_payload
+from ..bot.guards import authorized_audience
+from ..messaging.payloads import message_payload
 from ..storage import ImportantData, enqueue_important_outbox, make_outbox_event
 
 
@@ -15,8 +15,9 @@ def make_maintenance_notice_event(
     text: str,
     kind: str,
 ) -> tuple[dict[str, Any] | None, int, int]:
-    user_ids = authorized_ids(role_filter="user", exclude=set())
-    admin_ids = authorized_ids(role_filter="admin", exclude={author_id} if author_id else set())
+    user_ids, admin_ids = authorized_audience()
+    if author_id in admin_ids:
+        admin_ids.remove(author_id)
     recipient_ids = user_ids + admin_ids
     if not recipient_ids:
         return None, 0, 0

@@ -14,7 +14,7 @@ from telegram.ext import ApplicationHandlerStop
 from ..config import ERROR_NOTIFY_INTERVAL_SEC, logger
 from ..messaging.telegram_rate import extend_flood_gate, retry_after_seconds, wait_flood_gate
 from ..storage import get_user_meta_copy
-from .guards import authorized_ids, is_authorized, is_enabled, reply_need_auth
+from .guards import authorized_ids, get_user_id, reply_need_auth
 from .ui import clip_html_message, html_escape
 
 _LAST_ERROR_NOTIFY_AT: float | None = None
@@ -100,10 +100,11 @@ async def fallback_text(update, context) -> None:
     message = update.effective_message
     if not message:
         return
-    if not is_authorized(update):
+    meta = get_user_meta_copy(get_user_id(update) or 0)
+    if not meta or meta.get("access_state") != "approved":
         await reply_need_auth(update)
         return
-    if not is_enabled(update):
+    if not meta.get("enabled", True):
         return
     await message.reply_text("Не понимаю команду. Используйте /menu для меню или /help для подсказок.")
 

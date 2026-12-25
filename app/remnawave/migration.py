@@ -257,7 +257,11 @@ class Migration:
         if previous_id is not None and stored_id != previous_id:
             raise BindingConflict("binding_conflict")
         deleted_rebind = False
-        if previous_id is not None and previous_id != remote_id and _write_in_flight(service_requests_snapshot(), uid):
+        if (
+            previous_id is not None
+            and previous_id != remote_id
+            and _write_in_flight(service_requests_snapshot(user_id=uid, status=ACTIVATION_PENDING), uid)
+        ):
             if (
                 cache_of(local).get("source") != self.client.source
                 or await self.client.get_user(previous_id) is not None
@@ -284,10 +288,10 @@ class Migration:
         if (
             not deleted_rebind
             and local.get("remnawave_id") != remote_id
-            and _write_in_flight(service_requests_snapshot(), uid)
+            and _write_in_flight(service_requests_snapshot(user_id=uid, status=ACTIVATION_PENDING), uid)
         ):
             raise BindingConflict("payment_in_flight")
-        others = authorized_users_snapshot()
+        others = authorized_users_snapshot(remote_id=remote_id)
         if any(int(other) != uid and meta.get("remnawave_id") == remote_id for other, meta in others.items()):
             raise BindingConflict("binding_conflict")
         existing = await self.client.list_users(telegram_id=uid)

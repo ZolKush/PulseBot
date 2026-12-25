@@ -8,11 +8,12 @@ from telegram import Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from ...bot.guards import get_user_id, get_user_meta, require_admin, staff_title
-from ...bot.ui import ui_error_text, ui_ok_text
+from ...bot.guards import get_user_id, require_admin, staff_title
+from ...bot.ui import context_data, ui_error_text, ui_ok_text
 from ...config import TZ
 from ...messaging.message_cleanup import record_navigation_result
 from ...runtime.logging import logger
+from ...storage import get_user_meta_copy
 from ...subscriptions.connections import MAX_CONNECTION_BYTES, is_valid_connection_url
 from ..states import (
     ADMIN_PICK,
@@ -26,7 +27,7 @@ from ..views import (
     users_list_kb,
     users_list_title,
 )
-from .navigation import conversation_data, get_users_filter, render_user_card
+from .navigation import get_users_filter, render_user_card
 from .operations import assign_connection, update_nickname
 
 
@@ -35,7 +36,7 @@ async def users_user_nick_text(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    user_id = conversation_data(context).get("selected_uid")
+    user_id = context_data(context).get("selected_uid")
     message = update.effective_message
     if not isinstance(user_id, int):
         if message:
@@ -49,7 +50,7 @@ async def users_user_nick_text(
             await record_navigation_result(update, result)
         return ADMIN_PICK
 
-    meta = get_user_meta(user_id)
+    meta = get_user_meta_copy(user_id)
     if not meta:
         if message:
             active_filter = get_users_filter(context)
@@ -104,7 +105,7 @@ async def users_user_cfg_text(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> int:
-    data = conversation_data(context)
+    data = context_data(context)
     user_id = data.get("selected_uid")
     message = update.effective_message
     if not isinstance(user_id, int):

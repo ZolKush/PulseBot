@@ -9,9 +9,10 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes, ConversationHandler
 
-from ...bot.guards import get_user_id, get_user_meta, require_admin
-from ...bot.ui import ui_info_text
+from ...bot.guards import get_user_id, require_admin
+from ...bot.ui import context_data, ui_info_text
 from ...remnawave.account_state import managed, may_deliver_link
+from ...storage import get_user_meta_copy
 from ...subscriptions.connections import has_connection, send_connection_payload, trial_access_expired
 from ..states import (
     ADMIN_PICK,
@@ -24,7 +25,6 @@ from ..views import user_card_kb
 from .access_handlers import action_access, action_toggle, action_toggle_apply
 from .navigation import (
     back_to_user_list,
-    conversation_data,
     render_user_card,
     resolve_user_or_redirect,
 )
@@ -60,7 +60,7 @@ async def action_message(
     context: ContextTypes.DEFAULT_TYPE,
     user_id: int,
 ) -> int:
-    conversation_data(context)["selected_uid"] = user_id
+    context_data(context)["selected_uid"] = user_id
     await query.edit_message_text("Введите текст личного сообщения пользователю:")
     return ADMIN_USER_MSG_TEXT
 
@@ -70,7 +70,7 @@ async def action_nickname(
     context: ContextTypes.DEFAULT_TYPE,
     user_id: int,
 ) -> int:
-    conversation_data(context)["selected_uid"] = user_id
+    context_data(context)["selected_uid"] = user_id
     await query.edit_message_text("Введите никнейм (как должен отображаться в списке):")
     return ADMIN_USER_NICK_TEXT
 
@@ -81,12 +81,12 @@ async def action_subscription(
     user_id: int,
     mode: str,
 ) -> int:
-    if managed(get_user_meta(user_id) or {}):
+    if managed(get_user_meta_copy(user_id) or {}):
         await query.edit_message_text(
             "Ссылка этой подписки управляется в RemnaWave.", reply_markup=user_card_kb(user_id)
         )
         return ADMIN_USER_MENU
-    data = conversation_data(context)
+    data = context_data(context)
     data["selected_uid"] = user_id
     data["subscription_delivery_mode"] = mode
     await query.edit_message_text(
@@ -119,7 +119,7 @@ async def action_subscription_view(
     meta = await resolve_user_or_redirect(query, context, user_id)
     if meta is None:
         return ADMIN_PICK
-    conversation_data(context)["selected_uid"] = user_id
+    context_data(context)["selected_uid"] = user_id
     if trial_access_expired(meta):
         text = "Срок тестовой ссылки пользователя завершён."
     elif not may_deliver_link(meta):
@@ -214,9 +214,9 @@ async def users_user_menu(
                 meta,
             )
 
-    selected = conversation_data(context).get("selected_uid")
+    selected = context_data(context).get("selected_uid")
     if isinstance(selected, int):
-        meta = get_user_meta(selected)
+        meta = get_user_meta_copy(selected)
         if meta:
             await query.edit_message_text(
                 await render_user_card(meta),

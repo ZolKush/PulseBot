@@ -19,8 +19,9 @@ from ..config import (
     MENU_USERS,
 )
 from ..messaging.message_cleanup import record_navigation_result
+from ..storage import get_user_meta_copy
 from ..users.staff import can_manage_maintenance_meta
-from .guards import get_user_id, get_user_meta, has_subscriber_access, is_admin, require_auth
+from .guards import get_user_id, has_subscriber_access, is_admin, require_auth
 
 
 def main_menu_inline_kb_for_meta(meta: dict[str, Any] | None) -> InlineKeyboardMarkup:
@@ -54,7 +55,7 @@ def main_menu_inline_kb_for_meta(meta: dict[str, Any] | None) -> InlineKeyboardM
 
 def main_menu_inline_kb(update: Update) -> InlineKeyboardMarkup:
     uid = get_user_id(update)
-    return main_menu_inline_kb_for_meta(get_user_meta(uid) if uid is not None else None)
+    return main_menu_inline_kb_for_meta(get_user_meta_copy(uid) if uid is not None else None)
 
 
 def main_menu_text(is_admin_user: bool, text: str = "Меню:") -> str:

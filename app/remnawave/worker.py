@@ -12,6 +12,7 @@ from ..config.remnawave import RemnaWaveTemplate
 from ..storage import (
     UserData,
     authorized_users_snapshot,
+    get_service_request_copy,
     get_user_meta_copy,
     service_requests_snapshot,
     update_user_data,
@@ -70,7 +71,7 @@ class OperationWorker:
         completed: list[int] = []
         seen = set()
         attempted = 0
-        for request in pending_requests(service_requests_snapshot()):
+        for request in pending_requests(service_requests_snapshot(status=PENDING)):
             uid = request["user_id"]
             if uid in seen:
                 continue
@@ -154,7 +155,12 @@ class OperationWorker:
                 username = operation["username"]
                 if not has_ambiguous_write:
                     validate_username(username)
-                    if username_in_use(authorized_users_snapshot(), service_requests_snapshot(), uid, username):
+                    if username_in_use(
+                        authorized_users_snapshot(fields=("remnawave_reserved_username", "subscription_name")),
+                        service_requests_snapshot(status=PENDING),
+                        uid,
+                        username,
+                    ):
                         raise BindingConflict("username_taken")
                 body = self._creation(username, uid, target)
                 await check_panel_username(self.client, username)
@@ -226,7 +232,7 @@ class OperationWorker:
                 raise BindingConflict("username_taken" if not matches else "existing_panel_account")
             if not sent or named.telegram_id != uid:
                 raise BindingConflict("existing_panel_account")
-            if any(meta.get("remnawave_id") == named.id for meta in authorized_users_snapshot().values()):
+            if authorized_users_snapshot(remote_id=named.id):
                 raise BindingConflict("binding_conflict")
             return named
         if matches:
@@ -341,12 +347,16 @@ class OperationWorker:
 
     async def accept_panel_state(self, actor_id: int, request_id: int) -> None:
         owner(actor_id)
-        request = service_requests_snapshot().get(str(request_id))
+        request = get_service_request_copy(request_id)
         if not request or request.get("status") != PENDING or not request[OPERATION].get("conflict"):
             raise BindingConflict("operation_missing")
         uid = int(request["user_id"])
         if (
-            next(row["id"] for row in pending_requests(service_requests_snapshot()) if row["user_id"] == uid)
+            next(
+                row["id"]
+                for row in pending_requests(service_requests_snapshot(status=PENDING))
+                if row["user_id"] == uid
+            )
             != request_id
         ):
             raise BindingConflict("earlier_operation_pending")

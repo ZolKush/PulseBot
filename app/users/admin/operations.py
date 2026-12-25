@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ...access.operations import registration_needs_username
-from ...messaging.outbox import message_payload
+from ...bot.guards import checked_staff
+from ...messaging.payloads import message_payload
 from ...remnawave.account_state import managed
 from ...storage import (
     UserData,
@@ -35,11 +36,12 @@ async def queue_broadcast(
     audience: str,
 ) -> None:
     def apply(data: UserData) -> None:
+        actor = checked_staff(data.authorized_users.get(str(sender_id)))
         enqueue_user_outbox(data, event)
         append_audit_entry(
             data,
             action="broadcast_queued",
-            actor_meta=data.authorized_users.get(str(sender_id)),
+            actor_meta=actor,
             details={"recipient_count": recipient_count, "audience": audience},
         )
 
@@ -53,11 +55,12 @@ async def queue_direct_message(
     target_user_id: int,
 ) -> None:
     def apply(data: UserData) -> None:
+        actor = checked_staff(data.authorized_users.get(str(actor_id)))
         enqueue_user_outbox(data, event)
         append_audit_entry(
             data,
             action="direct_message_queued",
-            actor_meta=data.authorized_users.get(str(actor_id)),
+            actor_meta=actor,
             target_user_id=target_user_id,
             details={},
         )
@@ -74,6 +77,7 @@ async def update_access_state(
     desired_state: str | None,
 ) -> tuple[AccessUpdateOutcome, dict[str, Any] | None]:
     def apply(data: UserData) -> tuple[AccessUpdateOutcome, dict[str, Any] | None]:
+        actor = checked_staff(data.authorized_users.get(str(actor_id)))
         current = data.authorized_users.get(str(target_user_id))
         if not isinstance(current, dict):
             return "missing", None
@@ -108,7 +112,7 @@ async def update_access_state(
         append_audit_entry(
             data,
             action="access_blocked" if new_state == "blocked" else "access_approved",
-            actor_meta=data.authorized_users.get(str(actor_id)),
+            actor_meta=actor,
             target_user_id=target_user_id,
             details={},
         )
@@ -142,6 +146,7 @@ async def update_nickname(
     actor_id: int | None,
 ) -> dict[str, Any] | None:
     def apply(data: UserData) -> dict[str, Any] | None:
+        actor = checked_staff(data.authorized_users.get(str(actor_id)))
         current = data.authorized_users.get(str(target_user_id))
         if not isinstance(current, dict):
             return None
@@ -150,7 +155,7 @@ async def update_nickname(
         append_audit_entry(
             data,
             action="nickname_changed",
-            actor_meta=data.authorized_users.get(str(actor_id)),
+            actor_meta=actor,
             target_user_id=target_user_id,
             details={},
         )
@@ -169,6 +174,7 @@ async def assign_connection(
     changed_at: str,
 ) -> dict[str, Any] | None:
     def apply(data: UserData) -> dict[str, Any] | None:
+        actor = checked_staff(data.authorized_users.get(str(actor_id)))
         current = data.authorized_users.get(str(target_user_id))
         if not isinstance(current, dict) or managed(current):
             return None
@@ -184,7 +190,7 @@ async def assign_connection(
         append_audit_entry(
             data,
             action="connection_assigned",
-            actor_meta=data.authorized_users.get(str(actor_id)),
+            actor_meta=actor,
             target_user_id=target_user_id,
             details={"delivery_mode": delivery_mode},
         )

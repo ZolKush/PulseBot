@@ -8,7 +8,7 @@ from typing import Any
 from ...remnawave.account_state import managed, user_changes_available, uses_panel
 from ...remnawave.queue import confirms_calendar_period, enqueue_payment
 from ...storage import UserData, append_audit_entry
-from ...users.staff import is_admin_meta, is_billing_exempt_meta, is_owner_meta
+from ...users.staff import is_active_admin_meta, is_billing_exempt_meta, is_owner_meta
 from ..connections import has_connection
 from ..policy import (
     DEFAULT_TRIAL_DURATION_HOURS,
@@ -35,6 +35,7 @@ def approve_trial(
     actor: dict[str, Any],
     duration_hours: int = DEFAULT_TRIAL_DURATION_HOURS,
 ) -> RequestResult:
+    actor = config.authorized_users.get(str(actor.get("user_id")), {})
     request = config.service_requests.get(str(request_id))
     if not isinstance(request, dict) or request.get("kind") != "trial":
         return "missing", None
@@ -42,7 +43,7 @@ def approve_trial(
         return "stale", request
     if request.get("claimed_by_id") not in (None, actor.get("user_id")):
         return "claimed", request
-    if not is_admin_meta(actor):
+    if not is_active_admin_meta(actor):
         return "admin_required", request
     try:
         duration_hours = int(duration_hours)
@@ -95,7 +96,8 @@ def send_requisites(
     request_id: int,
     actor: dict[str, Any],
 ) -> RequestResult:
-    if not is_admin_meta(actor):
+    actor = config.authorized_users.get(str(actor.get("user_id")), {})
+    if not is_active_admin_meta(actor):
         return "admin_required", None
     request = config.service_requests.get(str(request_id))
     if not isinstance(request, dict) or request.get("kind") != "purchase":
@@ -156,7 +158,8 @@ def reject_request(
     request_id: int,
     actor: dict[str, Any],
 ) -> str:
-    if not is_admin_meta(actor):
+    actor = config.authorized_users.get(str(actor.get("user_id")), {})
+    if not is_active_admin_meta(actor):
         return "admin_required"
     request = config.service_requests.get(str(request_id))
     if (
@@ -212,7 +215,8 @@ def reset_unconfirmed_payment(
     request_id: int,
     actor: dict[str, Any],
 ) -> str:
-    if not is_owner_meta(actor):
+    actor = config.authorized_users.get(str(actor.get("user_id")), {})
+    if not is_active_admin_meta(actor) or not is_owner_meta(actor):
         return "owner_only"
     request = config.service_requests.get(str(request_id))
     if not isinstance(request, dict) or request.get("status") != "payment_reported":
@@ -248,7 +252,8 @@ def confirm_payment(
     request_id: int,
     actor: dict[str, Any],
 ) -> RequestResult:
-    if not is_owner_meta(actor):
+    actor = config.authorized_users.get(str(actor.get("user_id")), {})
+    if not is_active_admin_meta(actor) or not is_owner_meta(actor):
         return "owner_only", None
     request = config.service_requests.get(str(request_id))
     if not isinstance(request, dict) or request.get("kind") not in {"purchase", "renewal"}:

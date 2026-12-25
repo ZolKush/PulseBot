@@ -20,7 +20,7 @@ from .io import fsync_directory, secure_directory, tighten_file_permissions
 from .snapshots import BackendSnapshot, StoreSnapshot
 from .sqlite_backend import SQLiteBackend
 from .sqlite_import_source import backup_source, capture_source
-from .unit_of_work import JsonUnitOfWork
+from .unit_of_work import UnitOfWork
 
 
 class _CapturedBackend:
@@ -34,10 +34,12 @@ class _CapturedBackend:
             None,
         )
 
-    def snapshot(self) -> BackendSnapshot:
+    def snapshot(self, previous: BackendSnapshot | None = None) -> BackendSnapshot:
         return self._snapshot
 
-    def commit(self, *, base_revision: int, changes: Mapping[str, Any]) -> BackendSnapshot:
+    def commit(
+        self, *, base_revision: int, changes: Mapping[str, Any], previous: BackendSnapshot | None = None
+    ) -> BackendSnapshot:
         raise StorageConflictError("captured migration input is read-only")
 
 
@@ -92,7 +94,7 @@ def _migrate(root: Path, *, dry_run: bool, ptb_path: Path | None) -> SQLiteMigra
             bool(metadata.get("telegram_imported")),
         )
     source = capture_source(root, ptb_path=ptb_path)
-    with JsonUnitOfWork(_CapturedBackend(source.stores)) as uow:
+    with UnitOfWork(_CapturedBackend(source.stores)) as uow:
         user_data_from_uow(uow)
         important_data_from_uow(uow)
     telegram_state = None

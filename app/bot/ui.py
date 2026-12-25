@@ -7,14 +7,15 @@ views may build on these primitives, but the primitives never import features.
 from __future__ import annotations
 
 import html
-from datetime import datetime
 from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
+from telegram.ext import ContextTypes
 
-from ..config import TZ, logger
+from ..config import logger
+from ..runtime.dates import parse_iso_datetime
 from .text_limits import clip_html_message as clip_html_message
 from .text_limits import clip_plain_text
 
@@ -69,10 +70,8 @@ def format_dt_human(value: Any, *, empty: str = "-", tz_label: str = "по МС�
     raw = str(value or "").strip()
     if not raw:
         return empty
-    try:
-        parsed = datetime.fromisoformat(raw)
-        parsed = parsed.replace(tzinfo=TZ) if parsed.tzinfo is None else parsed.astimezone(TZ)
-    except (ValueError, OverflowError):
+    parsed = parse_iso_datetime(raw)
+    if parsed is None:
         return raw
     return f"{parsed.strftime('%d.%m.%Y %H:%M')} {tz_label}"
 
@@ -182,3 +181,10 @@ def humanize_until(minutes: int) -> str:
             parts.append(f"{mins} {plural_ru(mins, 'минута', 'минуты', 'минут')}")
         return " ".join(parts)
     return f"{mins} {plural_ru(mins, 'минута', 'минуты', 'минут')}"
+
+
+def context_data(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
+    data = context.user_data
+    if data is None:
+        raise RuntimeError("Telegram user_data is unavailable")
+    return data

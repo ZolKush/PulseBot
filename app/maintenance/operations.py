@@ -6,8 +6,10 @@ from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any, cast
 
+from ..bot.guards import checked_staff
 from ..config import TZ
-from ..storage import ImportantData, enqueue_important_outbox, update_important_data
+from ..storage import ImportantData, enqueue_important_outbox, get_user_meta_copy, update_important_data
+from ..users.staff import can_manage_maintenance_meta
 from .models import ScheduledMaintenance
 from .notifications import enqueue_maintenance_notice, make_maintenance_notice_event
 from .policy import scope_is_current
@@ -35,6 +37,11 @@ def _discard_active_reminders(cfg: ImportantData, maintenance_id: str) -> None:
     }
 
 
+def _check_manager(author_id: object) -> None:
+    meta = get_user_meta_copy(author_id) if isinstance(author_id, int) else None
+    checked_staff(meta, can_manage_maintenance_meta)
+
+
 async def start_maintenance(
     maintenance: Mapping[str, Any],
     *,
@@ -45,6 +52,7 @@ async def start_maintenance(
         return False
 
     def apply(cfg: ImportantData) -> bool:
+        _check_manager(maintenance.get("author_id"))
         active = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
         if active.get("active"):
             return False
@@ -66,6 +74,7 @@ async def schedule_maintenance(scheduled: Mapping[str, Any]) -> bool:
         return False
 
     def apply(cfg: ImportantData) -> bool:
+        _check_manager(scheduled.get("author_id"))
         active = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
         existing = cfg.scheduled_maintenance if isinstance(cfg.scheduled_maintenance, dict) else {}
         if active.get("active") or existing.get("id"):
@@ -89,6 +98,7 @@ async def extend_maintenance(
 
     def apply(cfg: ImportantData) -> dict[str, Any]:
         nonlocal users_count, admins_count
+        _check_manager(author_id)
         current = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
         if not current.get("active"):
             raise RuntimeError("maintenance_not_active")
@@ -124,6 +134,7 @@ async def end_maintenance(
 
     def apply(cfg: ImportantData) -> dict[str, Any] | None:
         nonlocal users_count, admins_count
+        _check_manager(author_id)
         current = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
         if not current.get("active") or str(current.get("id") or "") != maintenance_id:
             return None
@@ -152,6 +163,7 @@ async def cancel_scheduled_maintenance(
 
     def apply(cfg: ImportantData) -> dict[str, Any] | None:
         nonlocal users_count, admins_count, queued_notice
+        _check_manager(actor_id)
         current = cfg.scheduled_maintenance if isinstance(cfg.scheduled_maintenance, dict) else {}
         if str(current.get("id") or "") != schedule_id:
             return None

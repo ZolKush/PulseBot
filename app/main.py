@@ -10,19 +10,6 @@ if __package__ in (None, ""):
     if str(_PROJECT_ROOT) not in sys.path:
         sys.path.insert(0, str(_PROJECT_ROOT))
 
-from app.bot.application import build_application as build_app
-from app.bot.application import run_application
-from app.bot.conversations import NavigableConversationHandler
-from app.bot.errors import blocked_user_guard
-
-__all__ = [
-    "NavigableConversationHandler",
-    "blocked_user_guard",
-    "build_app",
-    "main",
-    "run_application",
-]
-
 
 def main() -> None:
     # Keep every process entry point on the same startup path.  Importing the

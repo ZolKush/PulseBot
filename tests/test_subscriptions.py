@@ -8,19 +8,20 @@ from telegram.ext import ConversationHandler
 
 from app import storage
 from app.config import TZ
+from app.persistence import SQLiteBackend
 from app.remnawave.account_state import RESERVED_USERNAME
 from app.subscriptions.requests import customer, input_processing, lifecycle, payment_reports, review_handlers, state
 from app.subscriptions.requests.operations import create_request
 from app.subscriptions.requests.review_operations import confirm_payment
-from tests.product_support import _admin, _callback_update, _user
+from tests.product_support import _admin, _callback_update, _user, seed_user
 
 
 @pytest.mark.asyncio
 async def test_trial_is_issued_only_once(isolated_storage, monkeypatch):
     now = datetime(2026, 7, 15, 12, tzinfo=TZ)
     monkeypatch.setattr(state, "now", lambda: now)
-    await storage.upsert_user_meta(1, _admin(1))
-    await storage.upsert_user_meta(42, _user(42))
+    await seed_user(_admin(1))
+    await seed_user(_user(42))
 
     def apply(data):
         return customer.apply_trial_comment(data, user_id=42, comment="Проверка подключения")
@@ -100,8 +101,40 @@ async def test_panel_payment_is_recorded_once_and_stays_pending_until_verified(i
         "queued",
         "queued",
     ]
-    storage.initialize_storage(storage.storage_data_dir())
+    storage.initialize_storage(isolated_storage)
     assert storage.service_requests_snapshot()[str(key)]["status"] == state.ACTIVATION_PENDING
     assert not storage.get_user_meta_copy(42)["is_paid"]
-    assert [entry["action"] for entry in storage.audit_log_snapshot()].count("payment_confirmed") == 1
+    assert [entry["action"] for entry in SQLiteBackend(isolated_storage).inspect().data("audit.events")].count(
+        "payment_confirmed"
+    ) == 1
     assert all(event["kind"] != "payment_approved" for _, event in storage.outbox_snapshot())
+
+
+@pytest.mark.asyncio
+async def test_date_confirmation_rechecks_owner_after_answer_and_skips_unpaid(isolated_storage):
+    from app.subscriptions.requests.confirmation import product_confirm_cb
+
+    await seed_user(_admin(1, admin_level="owner"))
+    await seed_user(_user(42, service_tier="subscriber", is_paid=True))
+    await seed_user(_user(43))
+    update, context = _callback_update(1, "product:confirm:apply")
+    deadline = "2030-10-01T10:00:00+03:00"
+    context.user_data[state.CTX_PENDING] = {"kind": "user_end", "target_uid": 42, "target_end_at": deadline}
+
+    async def lose_access():
+        await seed_user(_admin(1, admin_level="owner", access_state="logged_out"))
+
+    update.callback_query.answer.side_effect = lose_access
+    await product_confirm_cb(update, context)
+    assert not storage.get_user_meta_copy(42).get("subscription_end_at")
+    assert not SQLiteBackend(isolated_storage).inspect().data("audit.events")
+    await seed_user(_admin(1, admin_level="owner"))
+    update.callback_query.answer.side_effect = None
+    context.user_data[state.CTX_PENDING] = {"kind": "mass_date", "target_ids": [42, 42, 43], "target_end_at": deadline}
+    await product_confirm_cb(update, context)
+    storage.initialize_storage(isolated_storage)
+    assert storage.get_user_meta_copy(42)["subscription_end_at"] == state.parse_datetime(deadline).isoformat()
+    assert not storage.get_user_meta_copy(43).get("subscription_end_at")
+    assert [row["action"] for row in SQLiteBackend(isolated_storage).inspect().data("audit.events")] == [
+        "subscription_end_changed_mass"
+    ]

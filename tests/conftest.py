@@ -47,8 +47,9 @@ def isolated_storage(tmp_path: Path):
     """Give feature tests a fresh SQLite database without production files."""
     from app import storage
 
-    storage.initialize_empty_storage_for_tests(tmp_path / "data")
-    yield
+    root = tmp_path / "data"
+    storage.initialize_storage(root, create=True)
+    return root
 
 
 @pytest.fixture

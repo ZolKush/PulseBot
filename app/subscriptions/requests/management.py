@@ -9,7 +9,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes
 
-from ...bot.guards import require_admin
+from ...bot.guards import checked_staff, require_admin
 from ...bot.ui import html_escape, ui_ok_text
 from ...messaging.review_sync import sync_service_review_messages_for_user
 from ...remnawave.account_state import managed
@@ -165,6 +165,7 @@ async def product_tier_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     tier = match.group(2)
 
     def apply(config: UserData) -> dict[str, Any] | None:
+        reviewer = checked_staff(config.authorized_users.get(str(actor.get("user_id"))), is_owner_meta)
         current = config.authorized_users.get(str(user_id))
         if not isinstance(current, dict) or current.get("role") == "admin":
             return None
@@ -176,9 +177,9 @@ async def product_tier_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 "is_paid": False,
                 "subscription_end_at": current.get("subscription_end_at") if managed(current) else None,
                 "service_tier_updated_at": state.now_iso(),
-                "service_tier_updated_by_id": actor.get("user_id"),
+                "service_tier_updated_by_id": reviewer.get("user_id"),
                 "service_tier_updated_by_name": staff_public_signature(
-                    actor,
+                    reviewer,
                     allow_alias=False,
                 ),
             }
@@ -193,7 +194,7 @@ async def product_tier_cb(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         append_audit_entry(
             config,
             action="service_tier_changed",
-            actor_meta=actor,
+            actor_meta=reviewer,
             target_user_id=user_id,
             details={"old": old, "new": tier},
         )

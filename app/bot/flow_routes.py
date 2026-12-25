@@ -244,14 +244,14 @@ def build_users_flow() -> NavigableConversationHandler:
         entry_points=[
             CommandHandler("users", users_entry),
             CallbackQueryHandler(users_entry, pattern=r"^menu:users$"),
-            CallbackQueryHandler(users_pick, pattern=r"^users:user:\d+$"),
+            CallbackQueryHandler(users_pick, pattern=r"^users:(?:user|cfg):\d+$"),
         ],
         states={
             ADMIN_PICK: [
                 CallbackQueryHandler(
                     users_pick,
                     pattern=r"^users:(all|main|back|filter:(all|active|disabled|unpaid|admins|blocked)|"
-                    r"user:\d+|page:\d+)$",
+                    r"(?:user|cfg):\d+|page:\d+)$",
                 ),
             ],
             ADMIN_ALL_MENU: [CallbackQueryHandler(users_all_menu, pattern=r"^users:(allmsg:(all|admins)|back)$")],
@@ -261,18 +261,18 @@ def build_users_flow() -> NavigableConversationHandler:
                 CallbackQueryHandler(
                     users_user_menu,
                     pattern=(
-                        r"^users:(msg:\d+|nick:\d+|cfg:\d+|subassign:\d+|subsend:\d+|subview:\d+|"
+                        r"^users:(msg:\d+|nick:\d+|subassign:\d+|subsend:\d+|subview:\d+|"
                         r"toggle:\d+|toggleapply:\d+|access:(approve|block):\d+|"
                         r"accessapply:(approve|block):\d+|back)$"
                     ),
                 ),
-                CallbackQueryHandler(users_pick, pattern=r"^users:user:\d+$"),
+                CallbackQueryHandler(users_pick, pattern=r"^users:(?:user|cfg):\d+$"),
             ],
             ADMIN_USER_MSG_TEXT: [MessageHandler(PRIVATE_TEXT, users_user_msg_text)],
             ADMIN_USER_NICK_TEXT: [MessageHandler(PRIVATE_TEXT, users_user_nick_text)],
             ADMIN_USER_CFG_TEXT: [
                 MessageHandler(PRIVATE_TEXT, users_user_cfg_text),
-                CallbackQueryHandler(users_pick, pattern=r"^users:user:\d+$"),
+                CallbackQueryHandler(users_pick, pattern=r"^users:(?:user|cfg):\d+$"),
             ],
         },
         fallbacks=[

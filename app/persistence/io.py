@@ -6,7 +6,6 @@ import contextlib
 import hashlib
 import json
 import os
-import uuid
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -74,30 +73,13 @@ def _reject_non_finite(value: str, source: str) -> None:
     raise SchemaError(f"invalid {source}: non-finite number {value}")
 
 
-def read_json(path: Path) -> Any:
-    try:
-        payload = path.read_bytes()
-    except OSError as exc:
-        raise SchemaError(f"cannot read {path}: {exc}") from exc
-    return decode_json(payload, source=str(path))
-
-
 def sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def write_bytes_durable(path: Path, payload: bytes, *, exclusive: bool = False) -> None:
+def write_bytes_durable(path: Path, payload: bytes) -> None:
     secure_directory(path.parent)
-    flags = os.O_WRONLY | os.O_CREAT
-    flags |= os.O_EXCL if exclusive else os.O_TRUNC
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     descriptor = os.open(path, flags, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as handle:
@@ -110,24 +92,6 @@ def write_bytes_durable(path: Path, payload: bytes, *, exclusive: bool = False) 
             os.close(descriptor)
     tighten_file_permissions(path)
     fsync_directory(path.parent)
-
-
-def write_atomic(path: Path, payload: bytes) -> None:
-    secure_directory(path.parent)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    try:
-        write_bytes_durable(temporary, payload, exclusive=True)
-        replace_durable(temporary, path)
-    finally:
-        with contextlib.suppress(FileNotFoundError):
-            temporary.unlink()
-
-
-def replace_durable(source: Path, target: Path) -> None:
-    secure_directory(target.parent)
-    os.replace(source, target)
-    tighten_file_permissions(target)
-    fsync_directory(target.parent)
 
 
 def resolve_inside(root: Path, relative_path: str) -> Path:
@@ -145,13 +109,9 @@ __all__ = [
     "decode_json",
     "encode_json",
     "fsync_directory",
-    "read_json",
-    "replace_durable",
     "resolve_inside",
     "secure_directory",
     "sha256_bytes",
-    "sha256_file",
     "tighten_file_permissions",
-    "write_atomic",
     "write_bytes_durable",
 ]

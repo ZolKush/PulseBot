@@ -6,6 +6,7 @@ import copy
 from typing import Any
 
 from ..storage import UserData, update_user_data
+from .outbox_state import delivery_coordinates
 
 REVIEW_COMPLETION_TYPE = "review_card"
 ReviewDelivery = tuple[str, int, int, int, bool]
@@ -20,17 +21,6 @@ def review_completion(*, scope: str, target_id: int, generation: str) -> dict[st
         "target_id": int(target_id),
         "generation": str(generation),
     }
-
-
-def _message_coordinates(message: Any, recipient_id: int) -> tuple[int, int] | None:
-    try:
-        message_id = int(getattr(message, "message_id", 0) or 0)
-        chat_id = int(getattr(message, "chat_id", 0) or 0)
-        if not chat_id:
-            chat_id = int(getattr(getattr(message, "chat", None), "id", 0) or recipient_id)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return (chat_id, message_id) if chat_id and message_id > 0 else None
 
 
 def _append_reference(
@@ -78,7 +68,7 @@ async def register_review_reference(
         target_id = int(completion.get("target_id", 0) or 0)
     except (TypeError, ValueError, OverflowError):
         return None
-    coordinates = _message_coordinates(message, recipient_id)
+    coordinates = delivery_coordinates(message, recipient_id)
     if scope not in {"access", "service"} or target_id <= 0 or not generation or not coordinates:
         return None
     chat_id, message_id = coordinates

@@ -62,3 +62,10 @@ def _callback_update(uid: int, data: str = "access:request") -> tuple[SimpleName
         callback_query=query,
     )
     return update, SimpleNamespace(user_data={}, bot=AsyncMock())
+
+
+async def seed_user(meta: dict[str, object]) -> None:
+    def apply(data: storage.UserData) -> None:
+        data.authorized_users[str(meta["user_id"])] = meta
+
+    await storage.update_user_data(apply)

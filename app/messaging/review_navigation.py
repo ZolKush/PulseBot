@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from ..config import logger
+from .outbox_state import delivery_coordinates
 from .review_refs import remove_review_references_for_message
 
 _REVIEW_CARD_CALLBACK = re.compile(
@@ -30,10 +31,12 @@ async def retire_review_card_message(update: Any) -> int:
         return 0
     try:
         admin_id = int(user.id)
-        chat_id = int(getattr(message, "chat_id", 0) or getattr(getattr(message, "chat", None), "id", 0) or 0)
-        message_id = int(getattr(message, "message_id", 0) or 0)
     except (TypeError, ValueError, OverflowError):
         return 0
+    coordinates = delivery_coordinates(message)
+    if coordinates is None:
+        return 0
+    chat_id, message_id = coordinates
     removed = await remove_review_references_for_message(
         admin_id=admin_id,
         chat_id=chat_id,

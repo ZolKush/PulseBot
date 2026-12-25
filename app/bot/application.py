@@ -24,7 +24,6 @@ from ..config import (
     CAPTCHA_PORT,
     CAPTCHA_URL,
     DATA_DIR,
-    INSTANCE_LOCK_PATH,
     NAVIGATION_CLEANUP_ENABLED,
     NAVIGATION_RETENTION_HOURS,
     TURNSTILE_SECRET_KEY,
@@ -36,10 +35,8 @@ from ..messaging.review_navigation import retire_review_card_for_navigation
 from ..persistence.sqlite_schema import DATABASE_FILENAME
 from ..remnawave.administration import Administration
 from ..remnawave.runtime import configured_integration
-from ..runtime.lock import ALREADY_RUNNING_EXIT_CODE, InstanceAlreadyRunning, SingleInstanceLock
 from ..subscriptions.requests.flow_cleanup import abandon_product_flow
 from .conversations import reset_navigation_state
-from .easter_eggs import RANEPA_TEXT, ranepa_easter_egg
 from .errors import blocked_user_guard, fallback_text, on_error, unhandled_callback
 from .flow_routes import PRIVATE_TEXT
 from .job_queue import ManagedJobQueue
@@ -140,9 +137,6 @@ def build_application() -> Application:
         .build()
     )
 
-    # Exact easter eggs precede conversations so an active text-input state
-    # cannot reinterpret the trigger as business data.
-    application.add_handler(MessageHandler(RANEPA_TEXT, ranepa_easter_egg))
     conversations = register_routes(application, remnawave_admin=remnawave_admin)
     register_jobs(application, message_cleanup_job=message_cleanup_job, integration=integration)
 
@@ -179,20 +173,8 @@ def build_application() -> Application:
     return application
 
 
-def run_application(*, instance_lock: SingleInstanceLock | None = None) -> None:
-    """Build and poll while respecting the process-wide single-instance lock."""
-    lock = instance_lock or SingleInstanceLock(INSTANCE_LOCK_PATH)
-    owns_lock = instance_lock is None
-    if owns_lock:
-        try:
-            lock.acquire()
-        except InstanceAlreadyRunning as exc:
-            logger.warning("MaintBot не запущен: %s", exc)
-            raise SystemExit(ALREADY_RUNNING_EXIT_CODE) from exc
-    try:
-        application = build_application()
-        logger.info("Bot started", extra={"action": "startup"})
-        application.run_polling(drop_pending_updates=False)
-    finally:
-        if owns_lock:
-            lock.release()
+def run_application() -> None:
+    """Poll after the launcher has locked the instance and opened storage."""
+    application = build_application()
+    logger.info("Bot started", extra={"action": "startup"})
+    application.run_polling(drop_pending_updates=False)

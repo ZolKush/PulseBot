@@ -7,16 +7,11 @@ from typing import Any
 from telegram import Message
 from telegram.ext import ContextTypes
 
-
-def ticket_context_data(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
-    data = context.user_data
-    if data is None:
-        raise RuntimeError("Telegram user_data is unavailable")
-    return data
+from ..bot.ui import context_data
 
 
 def _clear_ticket_ctx(context: ContextTypes.DEFAULT_TYPE) -> None:
-    data = ticket_context_data(context)
+    data = context_data(context)
     for key in (
         "ticket_subject",
         "ticket_urgency",

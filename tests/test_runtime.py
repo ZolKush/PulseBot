@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from telegram.ext import CommandHandler, ConversationHandler
+from telegram.ext import CallbackQueryHandler, CommandHandler, ConversationHandler
 
 from app.bot.application import build_application
 from app.bot.job_queue import ManagedJobQueue
@@ -27,6 +27,30 @@ def test_bot_builds_with_core_routes_and_jobs():
         handler.name for handler in handlers if isinstance(handler, ConversationHandler) and handler.persistent
     }
     assert {"product_flow", "ticket_flow", "maint_flow", "administration_flow"} <= conversations
+    routes = list(handlers)
+    for flow in handlers:
+        if isinstance(flow, ConversationHandler):
+            routes.extend(flow.entry_points)
+            for state in flow.states.values():
+                routes.extend(state)
+    patterns = [h.pattern for h in routes if isinstance(h, CallbackQueryHandler) and hasattr(h.pattern, "fullmatch")]
+    for data in (
+        "staff:profile",
+        "staff:mode:title",
+        "staff:alias",
+        "product:profile",
+        "product:owner",
+        "users:toggle:42",
+        "users:cfg:42",
+        "status:metrics:42:0",
+        "product:req:view:1:archive:2",
+    ):
+        assert any(p.fullmatch(data) for p in patterns), data
+    assert all(
+        getattr(getattr(h, "callback", None), "__name__", "") != "ranepa_easter_egg"
+        for group in app.handlers.values()
+        for h in group
+    )
     assert app.persistence is not None
     jobs = [job.name for job in app.job_queue.jobs()]
     assert len(set(jobs)) == len(jobs)

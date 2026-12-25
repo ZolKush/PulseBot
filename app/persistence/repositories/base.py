@@ -9,7 +9,8 @@ from typing import Any
 
 class MappingRepository:
     def __init__(self, data: Mapping[str, Any]) -> None:
-        self._items: dict[str, Any] = copy.deepcopy(dict(data))
+        # Values belong to the immutable snapshot. Only get/export expose copies.
+        self._items: dict[str, Any] = dict(data)
 
     def get(self, key: str | int) -> Any | None:
         value = self._items.get(str(key))
@@ -23,7 +24,11 @@ class MappingRepository:
         return copy.deepcopy(value)
 
     def replace(self, values: Mapping[str, Any]) -> None:
-        self._items = copy.deepcopy(dict(values))
+        if values != self._items:
+            self._items = copy.deepcopy(dict(values))
+
+    def changed(self, original: Any) -> bool:
+        return self._items != original
 
     def export(self) -> dict[str, Any]:
         return copy.deepcopy(self._items)
@@ -40,10 +45,6 @@ class IndexedRepository(MappingRepository):
         super().__init__(items)
         self._next_id = next_id
 
-    def allocate_id(self) -> int:
-        self._next_id += 1
-        return self._next_id
-
     def put(self, key: str | int, value: Any) -> None:
         normalized = str(key)
         super().put(normalized, value)
@@ -59,19 +60,24 @@ class IndexedRepository(MappingRepository):
         self._next_id = next_id
         self.replace(items)
 
+    def changed(self, original: Any) -> bool:
+        return {"next_id": self._next_id, "items": self._items} != original
+
     def export(self) -> dict[str, Any]:
         return {"next_id": self._next_id, "items": super().export()}
 
 
 class ListRepository:
     def __init__(self, data: Iterable[Any]) -> None:
-        self._items = copy.deepcopy(list(data))
-
-    def append(self, value: Any) -> None:
-        self._items.append(copy.deepcopy(value))
+        self._items = list(data)
 
     def replace(self, values: Iterable[Any]) -> None:
-        self._items = copy.deepcopy(list(values))
+        items = list(values)
+        if items != self._items:
+            self._items = copy.deepcopy(items)
+
+    def changed(self, original: Any) -> bool:
+        return self._items != original
 
     def export(self) -> list[Any]:
         return copy.deepcopy(self._items)

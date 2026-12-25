@@ -12,15 +12,14 @@ from telegram.ext import ContextTypes
 
 from ...bot.guards import (
     get_user_id,
-    get_user_meta,
     has_subscriber_access,
     is_admin,
-    is_enabled,
     require_admin,
     require_subscriber,
 )
 from ...config import ZABBIX_API_TOKEN, ZABBIX_API_URL, logger
 from ...messaging.message_cleanup import record_navigation_result
+from ...storage import get_user_meta_copy
 from ..zabbix import Host, Problem, ZabbixClient, ZabbixError
 from .views import HOSTS_PER_PAGE, UNAVAILABLE, Screen, host_card, host_list, metric_list, notice, problem_list
 
@@ -59,7 +58,13 @@ async def _load_screen(
         return metric_list(host, await client.metrics(host.id), page, category=category)
     if view == "hostissues":
         return problem_list((host,), await _problems_for_host(client, hosts, host.id), page, staff=True, host=host)
-    metrics, problems = await asyncio.gather(client.metrics(host.id), _problems_for_host(client, hosts, host.id))
+    metrics, problems = await asyncio.gather(
+        client.metrics(host.id), _problems_for_host(client, hosts, host.id), return_exceptions=True
+    )
+    if isinstance(metrics, BaseException):
+        raise metrics
+    if isinstance(problems, BaseException):
+        raise problems
     return host_card(host, metrics, problems, index // HOSTS_PER_PAGE)
 
 
@@ -81,8 +86,8 @@ async def _show(
         return
     screen: Screen
     try:
-        client = ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN)
-        screen = await _load_screen(client, view, page, host_id, staff, category=category)
+        async with ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN) as client:
+            screen = await _load_screen(client, view, page, host_id, staff, category=category)
     except ZabbixError as error:
         logger.warning("Zabbix status request failed: %s", error, extra={"action": "zabbix_status_failed"})
         retry = "menu:status"
@@ -94,8 +99,10 @@ async def _show(
         # Both the selection and access can change while waiting for Zabbix or Telegram.
         if selection != panel.latest or (staff and not is_admin(update)):
             return
-        if not staff and (not is_enabled(update) or not has_subscriber_access(get_user_meta(get_user_id(update) or 0))):
-            return
+        if not staff:
+            meta = get_user_meta_copy(get_user_id(update) or 0)
+            if not meta or meta.get("access_state") != "approved" or not has_subscriber_access(meta):
+                return
         text, markup = screen
         preview = LinkPreviewOptions(is_disabled=True)
         if query and not new_panel:

@@ -10,13 +10,13 @@ import pytest
 
 from app import storage
 from app.config import TZ
-from app.maintenance import jobs, records
+from app.maintenance import jobs, operations, records
 from app.messaging.outbox import process_outbox
 from app.monitoring import jobs as alerts
 from app.monitoring.status import handlers, views
 from app.monitoring.zabbix import ZabbixClient, ZabbixError
 from app.persistence import SQLiteBackend
-from tests.product_support import _admin, _callback_update, _user
+from tests.product_support import _admin, _callback_update, _user, seed_user
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ def zabbix(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_subscriber_sees_current_status_without_private_details(isolated_storage, zabbix):
-    await storage.upsert_user_meta(2, _user(2, service_tier="subscriber"))
+    await seed_user(_user(2, service_tier="subscriber"))
     update, context = _callback_update(2, "menu:status")
 
     async def refresh():
@@ -94,31 +94,41 @@ async def test_subscriber_sees_current_status_without_private_details(isolated_s
 
 
 @pytest.mark.asyncio
-async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabbix):
-    await storage.upsert_user_meta(1, _admin(1))
-    await storage.upsert_user_meta(2, _user(2, service_tier="subscriber"))
+async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabbix, monkeypatch):
+    clients = []
+    client_type = httpx.AsyncClient
+
+    def create_client(**kwargs):
+        client = client_type(**kwargs)
+        clients.append(client)
+        return client
+
+    monkeypatch.setattr(httpx, "AsyncClient", create_client)
+    await seed_user(_admin(1))
+    await seed_user(_user(2, service_tier="subscriber"))
     update, context = _callback_update(2, "status:host:42")
     await handlers.status_host_cb(update, context)
     update.callback_query.edit_message_text.assert_not_awaited()
     update, context = _callback_update(1, "status:host:42")
     await handlers.status_host_cb(update, context)
     text = update.callback_query.edit_message_text.await_args.args[0]
+    assert len(clients) == 1 and clients[0].is_closed
     assert "Узел А" in text and "Private trigger" in text and "37" in text
 
 
 @pytest.mark.asyncio
 async def test_admin_alert_is_delivered_once_across_restart(isolated_storage, zabbix):
-    backend = SQLiteBackend(storage.storage_data_dir())
+    backend = SQLiteBackend(isolated_storage)
     with backend.unit_of_work() as uow:
         uow.node_status_cache.put("legacy", {"status": "up"})
         uow.commit()
-    await storage.upsert_user_meta(1, _admin(1))
-    await storage.upsert_user_meta(2, _user(2))
+    await seed_user(_admin(1))
+    await seed_user(_user(2))
     await alerts.zabbix_problem_alerts_job(None)
     bot = AsyncMock()
     assert await process_outbox(bot) == 1
     assert bot.send_message.await_args.kwargs["chat_id"] == 1
-    storage.initialize_storage(storage.storage_data_dir())
+    storage.initialize_storage(isolated_storage)
     await alerts.zabbix_problem_alerts_job(None)
     assert storage.outbox_snapshot() == []
     with backend.unit_of_work() as uow:
@@ -131,7 +141,8 @@ async def test_schedule_waits_for_zabbix_before_activation(isolated_storage, mon
     schedule = records.build_scheduled_maintenance_record(
         "z42", now - timedelta(minutes=1), now + timedelta(hours=1), 1, "Admin", label="Узел А"
     )
-    await storage.set_scheduled_maintenance_record(dict(schedule))
+    await seed_user(_admin(1, admin_level="owner"))
+    assert await operations.schedule_maintenance(schedule)
     inventory = AsyncMock(side_effect=[ZabbixError("timeout"), {"z42": "Узел А"}])
     monkeypatch.setattr(jobs, "server_items", inventory)
 

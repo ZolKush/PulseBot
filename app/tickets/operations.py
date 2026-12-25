@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from typing import Any, cast
 
+from ..bot.guards import checked_staff
 from ..config import TZ
 from ..storage import ImportantData, UpdateAborted, get_user_meta_copy, update_important_data
 from .history import _now_iso
@@ -17,7 +18,7 @@ TicketMutator = Callable[[TicketData], TicketData]
 TicketOutboxBuilder = Callable[[ImportantData, TicketData], None]
 
 
-class TicketFlowError(RuntimeError):
+class TicketFlowError(UpdateAborted):
     pass
 
 
@@ -61,16 +62,16 @@ def monthly_ticket_counts(creations: Iterable[tuple[object, object]], now: datet
 
 
 def monthly_ticket_reset_at(
-    tickets: dict[str, Any], *, user_id: int, limit: int | None, now: datetime
+    creations: Iterable[tuple[object, object]], *, user_id: int, limit: int | None, now: datetime
 ) -> datetime | None:
     if limit is None:
         return None
     month_start, next_month = _month_bounds(now)
     used = 0
-    for ticket in tickets.values():
-        if not isinstance(ticket, dict) or _safe_int(ticket.get("user_id")) != user_id:
+    for uid, created_at in creations:
+        if _safe_int(uid) != user_id:
             continue
-        if _in_month(ticket.get("created_at"), month_start, next_month):
+        if _in_month(created_at, month_start, next_month):
             used += 1
             if used >= limit:
                 return next_month
@@ -137,31 +138,26 @@ def _build_ticket_record(
 async def _ticket_update(
     ticket_id: int,
     mutator: TicketMutator,
-    outbox_builder: TicketOutboxBuilder | None = None,
+    outbox_builder: TicketOutboxBuilder,
+    *,
+    actor_id: int,
+    as_admin: bool,
 ) -> TicketData:
-    flow_state: dict[str, str] = {}
-
     def apply_update(config: ImportantData) -> TicketData:
-        tickets = dict(config.tickets or {})
-        raw = tickets.get(str(ticket_id))
+        current = get_user_meta_copy(actor_id)
+        if as_admin:
+            checked_staff(current)
+        elif not current or current.get("role") != "user" or current.get("access_state") != "approved":
+            raise TicketFlowError("access_denied")
+        raw = config.tickets.get(str(ticket_id))
         if not isinstance(raw, dict):
-            flow_state["error"] = "ticket_not_found"
-            raise UpdateAborted()
-        try:
-            updated = mutator(dict(raw))
-        except TicketFlowError as exc:
-            flow_state["error"] = str(exc) or "ticket_error"
-            raise UpdateAborted() from exc
-        tickets[str(ticket_id)] = dict(updated)
-        config.tickets = tickets
-        if outbox_builder is not None:
-            outbox_builder(config, dict(updated))
-        return dict(updated)
+            raise TicketFlowError("ticket_not_found")
+        updated = mutator(dict(raw))
+        config.tickets[str(ticket_id)] = updated
+        outbox_builder(config, updated)
+        return updated
 
-    try:
-        return await update_important_data(apply_update)
-    except UpdateAborted:
-        raise TicketFlowError(flow_state.get("error", "ticket_error")) from None
+    return await update_important_data(apply_update)
 
 
 async def create_ticket(
@@ -175,27 +171,26 @@ async def create_ticket(
     attachment: dict[str, Any] | None,
     outbox_builder: TicketOutboxBuilder,
 ) -> TicketData:
-    failure: TicketFlowError | None = None
-
     def create(config: ImportantData) -> TicketData:
-        nonlocal failure
         # User and ticket writes share the storage façade lock for this callback.
         current = get_user_meta_copy(user_id)
         if not current or current.get("role") != "user" or current.get("access_state") != "approved":
-            failure = TicketFlowError("access_denied")
-            raise UpdateAborted()
-        tickets = dict(config.tickets or {})
+            raise TicketFlowError("access_denied")
+        tickets = config.tickets
         for raw_ticket in tickets.values():
             if not isinstance(raw_ticket, dict):
                 continue
             if _safe_int(raw_ticket.get("user_id")) == user_id and str(raw_ticket.get("status", "open")) != "closed":
-                failure = TicketFlowError("open_ticket_exists")
-                raise UpdateAborted()
+                raise TicketFlowError("open_ticket_exists")
         now = datetime.now(TZ)
-        reset_at = monthly_ticket_reset_at(tickets, user_id=user_id, limit=current.get("monthly_ticket_limit"), now=now)
+        reset_at = monthly_ticket_reset_at(
+            ((t.get("user_id"), t.get("created_at")) for t in tickets.values() if isinstance(t, dict)),
+            user_id=user_id,
+            limit=current.get("monthly_ticket_limit"),
+            now=now,
+        )
         if reset_at is not None:
-            failure = TicketQuotaReached(reset_at)
-            raise UpdateAborted()
+            raise TicketQuotaReached(reset_at)
         config.tickets_seq = max(int(config.tickets_seq or 0), 0) + 1
         created = _build_ticket_record(
             config.tickets_seq,
@@ -209,14 +204,10 @@ async def create_ticket(
             created_at=now.isoformat(),
         )
         tickets[str(config.tickets_seq)] = created
-        config.tickets = tickets
         outbox_builder(config, created)
         return created
 
-    try:
-        return await update_important_data(create)
-    except UpdateAborted:
-        raise (failure or TicketFlowError("creation_aborted")) from None
+    return await update_important_data(create)
 
 
 __all__ = ["TicketFlowError", "TicketQuotaReached", "create_ticket", "monthly_ticket_counts", "monthly_ticket_reset_at"]

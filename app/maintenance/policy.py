@@ -34,7 +34,8 @@ def due_thresholds(notified: list[int], remaining_min: int) -> list[int]:
 
 
 async def server_items() -> dict[str, str]:
-    hosts = await ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN).hosts()
+    async with ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN) as client:
+        hosts = await client.hosts()
     if not hosts:
         raise ZabbixError("No monitored hosts visible in Zabbix")
     return {f"z{host.id}": host.name for host in hosts}

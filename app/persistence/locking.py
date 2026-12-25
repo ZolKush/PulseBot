@@ -97,14 +97,4 @@ class StateLock:
             self._state.mutex.release()
 
 
-def clear_lock_registry_for_tests() -> None:
-    """Forget unused lock objects; only for isolated test processes."""
-
-    with _REGISTRY_GUARD:
-        for state in _LOCK_REGISTRY.values():
-            if state.depth:
-                raise RuntimeError("cannot clear the lock registry while a lock is held")
-        _LOCK_REGISTRY.clear()
-
-
-__all__ = ["StateLock", "clear_lock_registry_for_tests"]
+__all__ = ["StateLock"]

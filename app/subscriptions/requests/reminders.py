@@ -8,7 +8,7 @@ from typing import Any
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from ...bot.guards import require_admin
+from ...bot.guards import checked_staff, require_admin
 from ...bot.ui import clip_html, html_escape, ui_ok_text, ui_warn_text
 from ...remnawave.account_state import renewal_due, user_changes_available, uses_panel
 from ...storage import UserData, append_audit_entry, update_user_data
@@ -72,9 +72,10 @@ def manual_reminder_text(
 def queue_manual_reminders(
     config: UserData,
     *,
-    actor: dict[str, Any],
+    actor_id: int,
     target_ids: list[int],
 ) -> tuple[int, int]:
+    actor = checked_staff(config.authorized_users.get(str(actor_id)), is_lead_or_owner_meta)
     sent = skipped = 0
     for user_id in sorted(set(target_ids)):
         current = config.authorized_users.get(str(user_id))
@@ -153,7 +154,7 @@ async def product_manual_reminder_cb(
     sent, _skipped = await update_user_data(
         lambda config: queue_manual_reminders(
             config,
-            actor=actor,
+            actor_id=int(actor.get("user_id") or 0),
             target_ids=[user_id],
         )
     )

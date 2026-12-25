@@ -117,63 +117,14 @@ async def ticket_transfer_to_cb(
         await query.answer()
         return ConversationHandler.END
 
-    active_admin_ids = authorized_ids(role_filter="admin")
     new_admin_name = get_admin_name_by_id(new_admin_id)
-    if not new_admin_name or new_admin_id not in active_admin_ids:
+    if not new_admin_name:
         await query.answer("Администратор не найден.", show_alert=True)
         return ConversationHandler.END
     admin_name = staff_signature(update)
 
-    def transfer(ticket: dict[str, Any]) -> dict[str, Any]:
-        if str(ticket.get("status", "open")) == "closed":
-            raise TicketFlowError("ticket_closed")
-        if not _ticket_is_assignee(ticket, admin_id):
-            raise TicketFlowError("not_assignee")
-        if get_admin_name_by_id(new_admin_id) is None:
-            raise TicketFlowError("target_inactive")
-        updated = dict(ticket)
-        updated["assignee_id"] = new_admin_id
-        updated["assignee_name"] = new_admin_name
-        updated["assignee_signature_version"] = 1
-        updated["updated_at"] = _now_iso()
-        return dict(
-            _append_ticket_message(
-                updated,
-                sender_role="admin",
-                sender_id=admin_id,
-                sender_name=admin_name,
-                text=f"Тикет передан администратору {new_admin_name}",
-                kind="transfer",
-            ),
-        )
-
-    def queue_transfer(config: ImportantData, updated: dict[str, Any]) -> None:
-        _queue_admin_full_notifications(
-            config,
-            updated,
-            [new_admin_id],
-            event_line="🔄 <b>Тикет передан вам</b>",
-            kind="ticket_transferred_assignee",
-            attachment_limit=MAX_TRANSFER_ATTACHMENTS,
-        )
-        _queue_user_notification(
-            config,
-            updated,
-            event_line=f"🔄 <b>Новый исполнитель:</b> {html_escape(new_admin_name)}",
-            kind="ticket_transferred_user",
-            include_attachment=False,
-        )
-        for other_id in [uid for uid in active_admin_ids if uid not in {admin_id, new_admin_id}]:
-            _queue_ticket_text(
-                config,
-                uid=other_id,
-                text=f"🔄 Тикет #{ticket_id} передан: {html_escape(new_admin_name)}",
-                markup=None,
-                kind="ticket_transferred_admin",
-            )
-
     try:
-        await _ticket_update(ticket_id, transfer, queue_transfer)
+        updated = await _transfer_ticket(ticket_id, admin_id, new_admin_id, admin_name)
     except TicketFlowError as error:
         code = str(error)
         logger.warning(
@@ -198,6 +149,7 @@ async def ticket_transfer_to_cb(
             )
         return ConversationHandler.END
 
+    new_admin_name = updated["assignee_name"]
     await query.answer()
     logger.info(
         "Ticket transferred ticket_id=%s from_admin=%s to_admin=%s",
@@ -222,6 +174,60 @@ async def ticket_transfer_to_cb(
         ),
     )
     return ConversationHandler.END
+
+
+async def _transfer_ticket(ticket_id: int, admin_id: int, new_admin_id: int, admin_name: str) -> dict[str, Any]:
+    def transfer(ticket: dict[str, Any]) -> dict[str, Any]:
+        if str(ticket.get("status", "open")) == "closed":
+            raise TicketFlowError("ticket_closed")
+        if not _ticket_is_assignee(ticket, admin_id):
+            raise TicketFlowError("not_assignee")
+        new_admin_name = get_admin_name_by_id(new_admin_id)
+        if new_admin_name is None:
+            raise TicketFlowError("target_inactive")
+        updated = dict(ticket)
+        updated["assignee_id"] = new_admin_id
+        updated["assignee_name"] = new_admin_name
+        updated["assignee_signature_version"] = 1
+        updated["updated_at"] = _now_iso()
+        return dict(
+            _append_ticket_message(
+                updated,
+                sender_role="admin",
+                sender_id=admin_id,
+                sender_name=admin_name,
+                text=f"Тикет передан администратору {new_admin_name}",
+                kind="transfer",
+            ),
+        )
+
+    def queue_transfer(config: ImportantData, updated: dict[str, Any]) -> None:
+        new_admin_name = updated["assignee_name"]
+        _queue_admin_full_notifications(
+            config,
+            updated,
+            [new_admin_id],
+            event_line="🔄 <b>Тикет передан вам</b>",
+            kind="ticket_transferred_assignee",
+            attachment_limit=MAX_TRANSFER_ATTACHMENTS,
+        )
+        _queue_user_notification(
+            config,
+            updated,
+            event_line=f"🔄 <b>Новый исполнитель:</b> {html_escape(new_admin_name)}",
+            kind="ticket_transferred_user",
+            include_attachment=False,
+        )
+        for other_id in authorized_ids(role_filter="admin", exclude={admin_id, new_admin_id}):
+            _queue_ticket_text(
+                config,
+                uid=other_id,
+                text=f"🔄 Тикет #{ticket_id} передан: {html_escape(new_admin_name)}",
+                markup=None,
+                kind="ticket_transferred_admin",
+            )
+
+    return await _ticket_update(ticket_id, transfer, queue_transfer, actor_id=admin_id, as_admin=True)
 
 
 __all__ = ["ticket_transfer_init_cb", "ticket_transfer_to_cb"]

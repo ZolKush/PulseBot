@@ -23,6 +23,7 @@ from ..remnawave.account_state import (
     uses_panel,
 )
 from ..remnawave.presentation import subscription_details
+from ..runtime.dates import parse_iso_datetime
 from ..runtime.logging import logger
 from ..storage import get_user_meta_copy, service_requests_snapshot
 from ..users.staff import is_billing_exempt_meta
@@ -57,28 +58,20 @@ def has_connection(meta: dict[str, Any] | None) -> bool:
     return bool(get_connection_url(meta).strip())
 
 
-def _connection_datetime(value: object) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(str(value or ""))
-        return parsed.replace(tzinfo=TZ) if parsed.tzinfo is None else parsed.astimezone(TZ)
-    except (ValueError, OverflowError):
-        return None
-
-
 def trial_access_expired(meta: dict[str, Any] | None, *, at: datetime | None = None) -> bool:
     if not meta or meta.get("role") == "admin" or meta.get("service_tier") != "basic" or meta.get("is_paid"):
         return False
     if managed(meta):
         return False
-    end = _connection_datetime(meta.get("trial_end_at"))
+    end = parse_iso_datetime(meta.get("trial_end_at"))
     if end is None:
         return False
-    issued = _connection_datetime(meta.get("trial_issued_at"))
-    paid = _connection_datetime(meta.get("paid_at"))
+    issued = parse_iso_datetime(meta.get("trial_issued_at"))
+    paid = parse_iso_datetime(meta.get("paid_at"))
     if paid and (issued is None or paid >= issued):
         # Trial history remains after payment; it must not invalidate a paid link.
         return False
-    replaced = _connection_datetime(meta.get(CONNECTION_UPDATED_AT_KEY))
+    replaced = parse_iso_datetime(meta.get(CONNECTION_UPDATED_AT_KEY))
     if issued and replaced and replaced > issued:
         return False
     return (at or datetime.now(TZ)) >= end
@@ -158,21 +151,16 @@ async def send_connection_payload(
     await context.bot.send_document(chat_id=chat_id, document=document, caption="connection.txt")
 
 
-def _active_request_status(uid: int, kind: str) -> str | None:
-    for request in service_requests_snapshot().values():
-        if (
-            int(request.get("user_id", 0) or 0) == uid
-            and request.get("kind") == kind
-            and request.get("status")
-            in {
-                "pending",
-                "claimed",
-                "awaiting_link",
-                "requisites_sent",
-                "payment_reported",
-                "activation_pending",
-            }
-        ):
+def _active_request_status(requests: dict[str, dict[str, Any]], kind: str) -> str | None:
+    for request in requests.values():
+        if request.get("kind") == kind and request.get("status") in {
+            "pending",
+            "claimed",
+            "awaiting_link",
+            "requisites_sent",
+            "payment_reported",
+            "activation_pending",
+        }:
             return str(request.get("status"))
     return None
 
@@ -195,7 +183,7 @@ def _dashboard_markup(meta: dict[str, Any]) -> Any:
         and tier == "subscriber"
         and meta.get("is_paid")
         and not billing_exempt
-        and renewal_due(meta, _connection_datetime(meta.get("subscription_end_at")), datetime.now(TZ))
+        and renewal_due(meta, parse_iso_datetime(meta.get("subscription_end_at")), datetime.now(TZ))
     ):
         rows.append([InlineKeyboardButton("✅ Я оплатил продление", callback_data="subscription:renew")])
     rows.append([InlineKeyboardButton("👤 Личный профиль", callback_data="profile:show")])
@@ -228,13 +216,14 @@ def _dashboard_text(meta: dict[str, Any]) -> str:
     ]
     lines.extend(subscription_details(meta))
     if meta.get("trial_end_at") and not managed(meta):
-        trial_end = _connection_datetime(meta.get("trial_end_at"))
+        trial_end = parse_iso_datetime(meta.get("trial_end_at"))
         trial_state = "завершён" if trial_end and datetime.now(TZ) >= trial_end else "активен"
         lines.append(
             f"• Тест: <b>{trial_state}</b> до <code>{html_escape(format_dt_human(meta.get('trial_end_at')))}</code>"
         )
+    requests = service_requests_snapshot(user_id=uid)
     for kind, label in (("trial", "Тест"), ("purchase", "Покупка"), ("renewal", "Продление")):
-        status = _active_request_status(uid, kind)
+        status = _active_request_status(requests, kind)
         if status:
             status_label = {
                 "pending": "ожидает решения",

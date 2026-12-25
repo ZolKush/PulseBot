@@ -55,9 +55,16 @@ def main() -> int:
     except (OSError, RuntimeError, ValueError):
         print("Не удалось загрузить настройки бота. Проверьте bot.json и env.secrets.", file=sys.stderr)
         return 1
+
+    async def run() -> None:
+        async with ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN) as client:
+            if args.host is None:
+                await inspect(client)
+            else:
+                await inspect_host(client, args.host)
+
     try:
-        client = ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN)
-        asyncio.run(inspect(client) if args.host is None else inspect_host(client, args.host))
+        asyncio.run(run())
     except ZabbixError as exc:
         print(f"Проверка Zabbix не завершена: {exc}", file=sys.stderr)
         return 1

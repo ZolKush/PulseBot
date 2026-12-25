@@ -100,28 +100,16 @@ def _safe_secret_error_fields(exc: ValidationError) -> tuple[str, bool]:
     return ", ".join(sorted(fields)), only_missing
 
 
-def load_required_secrets(path: Path, *, fallback_path: Path | None = None) -> SecretSettings:
-    merged: dict[str, str] = {}
-    checked_sources: list[str] = []
-
-    if fallback_path:
-        checked_sources.append(str(fallback_path))
-        merged.update(
-            {key: value for key, value in _load_env_file_values(fallback_path).items() if key in _SECRET_KEYS}
-        )
-
-    checked_sources.append(str(path))
-    secret_file_values = _load_env_file_values(path)
-    unknown_keys = sorted(set(secret_file_values) - set(_SECRET_KEYS))
+def load_required_secrets(path: Path) -> SecretSettings:
+    merged = _load_env_file_values(path)
+    unknown_keys = sorted(set(merged) - set(_SECRET_KEYS))
     if unknown_keys:
         raise RuntimeError(f"Неизвестные ключи в secret env {path}: {', '.join(unknown_keys)}")
-    merged.update({key: value for key, value in secret_file_values.items() if key in _SECRET_KEYS})
 
     for key in _SECRET_KEYS:
         env_value = os.getenv(key, "").strip()
         if env_value:
             merged[key] = env_value
-    checked_sources.append("переменные окружения процесса")
 
     try:
         return SecretSettings.model_validate(merged)
@@ -129,7 +117,7 @@ def load_required_secrets(path: Path, *, fallback_path: Path | None = None) -> S
         fields, only_missing = _safe_secret_error_fields(exc)
         problem = "Не заданы обязательные секреты" if only_missing else "Некорректно заданы обязательные секреты"
         raise RuntimeError(
-            f"{problem}: {fields}. Проверены источники: {', '.join(checked_sources)}. "
+            f"{problem}: {fields}. Проверены источники: {path}, переменные окружения процесса. "
             "Рекомендуемый вариант: хранить секреты в app/env.secrets; "
             "также поддерживаются переменные окружения процесса."
         ) from None

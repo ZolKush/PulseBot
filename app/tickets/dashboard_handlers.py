@@ -20,7 +20,7 @@ from ..bot.ui import (
     urgency_emoji,
 )
 from ..messaging.message_cleanup import record_navigation_result
-from ..storage import get_all_tickets_snapshot, get_ticket_copy
+from ..storage import get_ticket_copy, ticket_summaries_snapshot
 from .notifications import queue_ticket_attachments
 from .operations import _safe_int
 from .routes import ACTIVE_PAGE_SIZE, ARCHIVE_PAGE_SIZE
@@ -37,7 +37,9 @@ async def _show_ticket_dashboard(
     if uid is None:
         return ConversationHandler.END
 
-    active = [ticket for ticket in get_all_tickets_snapshot().values() if str(ticket.get("status", "open")) != "closed"]
+    active = [
+        ticket for ticket in ticket_summaries_snapshot().values() if str(ticket.get("status", "open")) != "closed"
+    ]
 
     def sort_key(ticket: dict[str, Any]) -> tuple[int, int]:
         ticket_id = _safe_int(ticket.get("id"))
@@ -164,7 +166,7 @@ async def _show_archive_page(
 ) -> int:
     del context
     closed = sorted(
-        [ticket for ticket in get_all_tickets_snapshot().values() if str(ticket.get("status", "open")) == "closed"],
+        [ticket for ticket in ticket_summaries_snapshot().values() if str(ticket.get("status", "open")) == "closed"],
         key=lambda ticket: str(ticket.get("closed_at") or ticket.get("updated_at") or ""),
         reverse=True,
     )

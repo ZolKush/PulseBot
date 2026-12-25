@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, cast
 
-from telegram import Update
+from telegram import Message, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes, ConversationHandler
 
@@ -11,6 +11,7 @@ from ..bot.guards import get_user_id, require_admin
 from ..bot.ui import html_escape
 from ..config import TZ
 from ..messaging.message_cleanup import record_navigation_result
+from ..runtime.dates import parse_input_datetime, parse_iso_datetime
 from ..storage import get_user_meta_copy
 from ..subscriptions.policy import MAX_PRICE_RUB, PLAN_MONTHS, parse_price
 from ..subscriptions.requests.views import PAYMENT_MESSAGE_MAX_LENGTH
@@ -20,7 +21,7 @@ from ..users.staff import (
     normalize_staff_alias,
 )
 from ..users.validation import normalize_email
-from .dates import datetime_text, parse_datetime, parse_input_datetime
+from .dates import datetime_text
 from .operations import (
     PeriodKind,
     change_payment_message,
@@ -101,23 +102,15 @@ async def administration_text_input(
         return ADMINISTRATION_INPUT
 
     if action == "alias":
-        cleaned = " ".join(text.split())
-        if cleaned != "-" and not 2 <= len(cleaned) <= 32:
-            await message.reply_text("Псевдоним должен содержать от 2 до 32 символов.")
-            return ADMINISTRATION_INPUT
-        alias = None if cleaned == "-" else normalize_staff_alias(cleaned)
-        updated = await change_staff_alias(
-            user_id=int(actor.get("user_id") or 0),
-            alias=alias,
-        )
+        return await _save_alias(update, context, message, actor, text)
+
+    if action != "help" and not is_owner_meta(actor):
         clear_flow_state(context)
-        result = await message.reply_text(
-            administration_text(updated),
-            parse_mode=ParseMode.HTML,
-            reply_markup=administration_markup(updated),
-        )
-        await record_navigation_result(update, result)
+        await message.reply_text("Доступно только руководителю сервиса.")
         return ConversationHandler.END
+
+    if action == "support_email":
+        return await _save_email(update, context, message, actor, text)
 
     if action == "help":
         if not can_edit_help_meta(actor):
@@ -128,74 +121,27 @@ async def administration_text_input(
             await message.reply_text("Инструкция слишком длинная. Максимум 3500 символов.")
             return ADMINISTRATION_INPUT
         set_pending_change(context, {"kind": "help", "value": text})
-        result = await message.reply_text(
-            "📝 <b>Предварительный просмотр инструкции</b>\n\n" + html_escape(text),
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirmation_markup(save_label="✅ Сохранить"),
-        )
-        await record_navigation_result(update, result)
-        return ADMINISTRATION_CONFIRM
+        preview = "📝 <b>Предварительный просмотр инструкции</b>\n\n" + html_escape(text)
 
-    if action == "support_email":
-        if not is_owner_meta(actor):
-            clear_flow_state(context)
-            await message.reply_text("Доступно только руководителю сервиса.")
-            return ConversationHandler.END
-        email = None if text == "-" else normalize_email(text)
-        if text != "-" and email is None:
-            await message.reply_text("Некорректный адрес электронной почты. Повторите ввод.")
-            return ADMINISTRATION_INPUT
-        settings = await change_support_email(actor=actor, email=email)
-        clear_flow_state(context)
-        result = await message.reply_text(
-            service_settings_text(settings, actor),
-            parse_mode=ParseMode.HTML,
-            reply_markup=service_settings_markup(actor),
-        )
-        await record_navigation_result(update, result)
-        return ConversationHandler.END
-
-    if action == "payment_message":
-        if not is_owner_meta(actor):
-            clear_flow_state(context)
-            await message.reply_text("Доступно только руководителю сервиса.")
-            return ConversationHandler.END
+    elif action == "payment_message":
         if len(text) > PAYMENT_MESSAGE_MAX_LENGTH:
             await message.reply_text(f"Сообщение слишком длинное. Максимум {PAYMENT_MESSAGE_MAX_LENGTH} символов.")
             return ADMINISTRATION_INPUT
         set_pending_change(context, {"kind": "payment_message", "value": text})
-        result = await message.reply_text(
-            "💳 <b>Предварительный просмотр сообщения оплаты</b>\n\n" + html_escape(text),
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirmation_markup(save_label="✅ Сохранить"),
-        )
-        await record_navigation_result(update, result)
-        return ADMINISTRATION_CONFIRM
+        preview = "💳 <b>Предварительный просмотр сообщения оплаты</b>\n\n" + html_escape(text)
 
-    if action == "standard_price":
-        if not is_owner_meta(actor):
-            clear_flow_state(context)
-            await message.reply_text("Доступно только руководителю сервиса.")
-            return ConversationHandler.END
+    elif action == "standard_price":
         amount = parse_price(text)
         if amount is None:
             await message.reply_text(f"Укажите целую сумму в рублях от 1 до {MAX_PRICE_RUB}.")
             return ADMINISTRATION_INPUT
         set_pending_change(context, {"kind": "standard_price", "value": amount})
-        result = await message.reply_text(
+        preview = (
             f"Стандартная цена: <b>{amount} ₽ / {PLAN_MONTHS} месяца</b>.\n\n"
-            "Она будет применяться к новым заявкам и следующим периодам. Подтвердите изменение.",
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirmation_markup(save_label="✅ Сохранить"),
+            "Она будет применяться к новым заявкам и следующим периодам. Подтвердите изменение."
         )
-        await record_navigation_result(update, result)
-        return ADMINISTRATION_CONFIRM
 
-    if action in {"period_current", "period_next"}:
-        if not is_owner_meta(actor):
-            clear_flow_state(context)
-            await message.reply_text("Доступно только руководителю сервиса.")
-            return ConversationHandler.END
+    elif action in {"period_current", "period_next"}:
         target = parse_input_datetime(text)
         if target is None or target <= datetime.now(TZ):
             await message.reply_text("Укажите будущую дату в формате ДД.ММ.ГГГГ ЧЧ:ММ.")
@@ -204,16 +150,63 @@ async def administration_text_input(
             context,
             {"kind": action, "target_end_at": target.isoformat()},
         )
-        result = await message.reply_text(
-            f"Новое значение: <code>{html_escape(datetime_text(target.isoformat()))}</code>\n\nПодтвердите изменение.",
-            parse_mode=ParseMode.HTML,
-            reply_markup=confirmation_markup(),
+        preview = (
+            f"Новое значение: <code>{html_escape(datetime_text(target.isoformat()))}</code>\n\nПодтвердите изменение."
         )
-        await record_navigation_result(update, result)
-        return ADMINISTRATION_CONFIRM
 
+    else:
+        clear_flow_state(context)
+        await message.reply_text("Сценарий ввода устарел. Начните действие заново.")
+        return ConversationHandler.END
+
+    result = await message.reply_text(
+        preview,
+        parse_mode=ParseMode.HTML,
+        reply_markup=confirmation_markup()
+        if action in {"period_current", "period_next"}
+        else confirmation_markup(save_label="✅ Сохранить"),
+    )
+    await record_navigation_result(update, result)
+    return ADMINISTRATION_CONFIRM
+
+
+async def _save_alias(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, message: Message, actor: dict[str, Any], text: str
+) -> int:
+    cleaned = " ".join(text.split())
+    if cleaned != "-" and not 2 <= len(cleaned) <= 32:
+        await message.reply_text("Псевдоним должен содержать от 2 до 32 символов.")
+        return ADMINISTRATION_INPUT
+    alias = None if cleaned == "-" else normalize_staff_alias(cleaned)
+    updated = await change_staff_alias(
+        user_id=int(actor.get("user_id") or 0),
+        alias=alias,
+    )
     clear_flow_state(context)
-    await message.reply_text("Сценарий ввода устарел. Начните действие заново.")
+    result = await message.reply_text(
+        administration_text(updated),
+        parse_mode=ParseMode.HTML,
+        reply_markup=administration_markup(updated),
+    )
+    await record_navigation_result(update, result)
+    return ConversationHandler.END
+
+
+async def _save_email(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, message: Message, actor: dict[str, Any], text: str
+) -> int:
+    email = None if text == "-" else normalize_email(text)
+    if text != "-" and email is None:
+        await message.reply_text("Некорректный адрес электронной почты. Повторите ввод.")
+        return ADMINISTRATION_INPUT
+    settings = await change_support_email(actor=actor, email=email)
+    clear_flow_state(context)
+    result = await message.reply_text(
+        service_settings_text(settings, actor),
+        parse_mode=ParseMode.HTML,
+        reply_markup=service_settings_markup(actor),
+    )
+    await record_navigation_result(update, result)
     return ConversationHandler.END
 
 
@@ -268,7 +261,7 @@ async def administration_confirm_cb(
             clear_flow_state(context)
             return ConversationHandler.END
     elif kind in {"period_current", "period_next"}:
-        target = parse_datetime(pending.get("target_end_at"))
+        target = parse_iso_datetime(pending.get("target_end_at"))
         if not is_owner_meta(actor) or target is None or target <= datetime.now(TZ):
             await query.edit_message_text("Изменение больше недоступно или дата устарела.")
             clear_flow_state(context)

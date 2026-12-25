@@ -8,7 +8,7 @@ from typing import Any
 
 from .errors import MigrationError, StorageConflictError
 from .io import decode_json, encode_json, resolve_inside, sha256_bytes, write_bytes_durable
-from .layout import LAYOUT_FILE, STORE_SPECS
+from .layout import LAYOUT_FILE, STORE_SPECS, TRANSACTIONS_DIR
 from .schema import parse_layout_manifest, parse_store_document
 
 
@@ -36,7 +36,7 @@ def _source_path(root: Path, relative: str) -> Path:
 
 def capture_source(root: Path, *, ptb_path: Path | None = None) -> ImportSource:
     """Capture exact bytes without creating directories, locks or journals."""
-    transactions = _source_path(root, ".transactions")
+    transactions = _source_path(root, TRANSACTIONS_DIR)
     if transactions.exists() and any(transactions.iterdir()):
         raise StorageConflictError("pending JSON transaction found; recover with the old release first")
     manifest_path = _source_path(root, LAYOUT_FILE)
@@ -61,15 +61,19 @@ def capture_source(root: Path, *, ptb_path: Path | None = None) -> ImportSource:
         selected = _source_path(root, selected.relative_to(root).as_posix())
     ptb_payload = selected.read_bytes() if selected.is_file() else None
     files = {LAYOUT_FILE: manifest_path.read_bytes()}
-    manifest = parse_layout_manifest(decode_json(files[LAYOUT_FILE]), files[LAYOUT_FILE])
+    manifest = parse_layout_manifest(decode_json(files[LAYOUT_FILE]))
     stores = {}
     for name, spec in STORE_SPECS.items():
-        files[spec.relative_path] = _source_path(root, spec.relative_path).read_bytes()
-        document = parse_store_document(name, decode_json(files[spec.relative_path]), files[spec.relative_path])
-        expected = manifest.stores[name]
-        if document.sha256 != expected.sha256 or document.revision != expected.revision:
+        path = _source_path(root, spec.relative_path)
+        if not path.is_file():
+            raise MigrationError(f"expected a regular file for store: {name}")
+        payload = path.read_bytes()
+        files[spec.relative_path] = payload
+        revision, data = parse_store_document(name, decode_json(payload))
+        expected = manifest[name]
+        if sha256_bytes(payload) != expected.sha256 or revision != expected.revision:
             raise MigrationError(f"source checksum/revision differs from manifest: {name}")
-        stores[name] = document.data
+        stores[name] = data
     if ptb_payload is not None:
         name = (
             selected.relative_to(root).as_posix()
@@ -96,7 +100,7 @@ def backup_source(root: Path, source: ImportSource) -> Path:
             if not target.is_file() or target.read_bytes() != payload:
                 raise MigrationError(f"existing backup differs from source: {target}")
         else:
-            write_bytes_durable(target, payload, exclusive=True)
+            write_bytes_durable(target, payload)
         if target.read_bytes() != payload:
             raise MigrationError(f"backup verification failed: {target}")
     return backup

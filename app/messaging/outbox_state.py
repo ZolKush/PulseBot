@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -20,7 +19,7 @@ def parse_time(value: object) -> datetime:
         return datetime.min.replace(tzinfo=timezone.utc)
 
 
-def delivery_coordinates(message: Any, recipient_id: int) -> tuple[int, int] | None:
+def delivery_coordinates(message: Any, recipient_id: int = 0) -> tuple[int, int] | None:
     try:
         message_id = int(getattr(message, "message_id", 0) or 0)
         chat_id = int(getattr(message, "chat_id", 0) or 0)
@@ -31,8 +30,8 @@ def delivery_coordinates(message: Any, recipient_id: int) -> tuple[int, int] | N
     return (chat_id, message_id) if chat_id and message_id > 0 else None
 
 
-def recipient_mutation(
-    uid: int,
+def recipient_state(
+    previous: dict[str, Any],
     *,
     status: str,
     attempts: int,
@@ -40,39 +39,29 @@ def recipient_mutation(
     retry_after: float = 0,
     chat_id: int | None = None,
     message_id: int | None = None,
-) -> Callable[[dict[str, Any]], dict[str, Any]]:
-    def apply(event: dict[str, Any]) -> dict[str, Any]:
-        recipients = event.get("recipients")
-        if not isinstance(recipients, dict) or not isinstance(recipients.get(str(uid)), dict):
-            return event
-        state = dict(recipients[str(uid)])
-        if state.get("status") not in ACTIVE_RECIPIENT_STATUSES:
-            return event
-        state.update(
-            {
-                "status": status,
-                "attempts": max(0, int(attempts)),
-                "last_error": str(error)[:500],
-            }
-        )
-        now = datetime.now(timezone.utc)
-        if status in ACTIVE_RECIPIENT_STATUSES:
-            state["next_attempt_at"] = (now + timedelta(seconds=max(0.0, retry_after))).isoformat()
-        if status in {"delivered", "delivered_pending_registration"}:
-            state["delivered_at"] = state.get("delivered_at") or now.isoformat()
-        if status == "delivered_pending_registration":
-            state["delivered_chat_id"] = int(chat_id or 0)
-            state["delivered_message_id"] = int(message_id or 0)
-        if status == DEAD_LETTER_STATUS:
-            state["dead_lettered_at"] = now.isoformat()
-            state["next_attempt_at"] = ""
-        elif status == "pending":
-            state["dead_lettered_at"] = ""
-        recipients[str(uid)] = state
-        event["recipients"] = recipients
-        return event
-
-    return apply
+) -> dict[str, Any]:
+    state = dict(previous)
+    state.update(
+        {
+            "status": status,
+            "attempts": max(0, int(attempts)),
+            "last_error": str(error)[:500],
+        }
+    )
+    now = datetime.now(timezone.utc)
+    if status in ACTIVE_RECIPIENT_STATUSES:
+        state["next_attempt_at"] = (now + timedelta(seconds=max(0.0, retry_after))).isoformat()
+    if status in {"delivered", "delivered_pending_registration"}:
+        state["delivered_at"] = state.get("delivered_at") or now.isoformat()
+    if status == "delivered_pending_registration":
+        state["delivered_chat_id"] = int(chat_id or 0)
+        state["delivered_message_id"] = int(message_id or 0)
+    if status == DEAD_LETTER_STATUS:
+        state["dead_lettered_at"] = now.isoformat()
+        state["next_attempt_at"] = ""
+    elif status == "pending":
+        state["dead_lettered_at"] = ""
+    return state
 
 
 def should_dead_letter(
@@ -88,6 +77,6 @@ __all__ = [
     "DEAD_LETTER_STATUS",
     "delivery_coordinates",
     "parse_time",
-    "recipient_mutation",
+    "recipient_state",
     "should_dead_letter",
 ]

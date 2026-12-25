@@ -12,7 +12,7 @@ from ...bot.guards import require_admin
 from ...bot.ui import clip_text
 from ...config import logger
 from ...messaging.review_sync import record_review_delivery, review_completion
-from ...storage import get_user_meta_copy, service_requests_snapshot
+from ...storage import get_service_request_copy, get_user_meta_copy, service_requests_snapshot
 from . import state
 from .views import request_card, request_markup, request_status_label, user_nickname
 
@@ -105,7 +105,7 @@ async def product_request_view_cb(
     match = re.fullmatch(r"product:req:view:(\d+)(?::archive:(\d+))?", query.data or "")
     if not match:
         return
-    request = service_requests_snapshot().get(match.group(1))
+    request = get_service_request_copy(match.group(1))
     if not isinstance(request, dict) or request.get("kind") == state.REMNAWAVE_SETUP:
         await query.answer("Заявка не найдена.", show_alert=True)
         return

@@ -2,10 +2,10 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from ..bot.guards import display_name_from_meta, get_user_meta
+from ..bot.guards import display_name_from_meta
 from ..bot.ui import clip_html, clip_html_message, format_dt_human, html_escape, pager_row
 from ..remnawave.account_state import managed
-from ..storage import authorized_users_snapshot, get_user_audit_entries
+from ..storage import authorized_users_snapshot, get_user_audit_entries, get_user_meta_copy
 from ..subscriptions.connections import CONNECTION_URL_KEY
 from .staff import (
     is_admin_meta,
@@ -99,7 +99,21 @@ def users_list_kb(active_filter: str = USER_FILTER_ALL, page: int = 0) -> Inline
     buttons.append([InlineKeyboardButton("📣 Рассылка", callback_data="users:all")])
 
     items: list[tuple[str, bool, bool, str, str, int, str]] = []
-    for k, meta in authorized_users_snapshot().items():
+    for k, meta in authorized_users_snapshot(
+        fields=(
+            "user_id",
+            "first_name",
+            "last_name",
+            "nickname",
+            "username",
+            "role",
+            "access_state",
+            "enabled",
+            "admin_level",
+            "service_tier",
+            "is_paid",
+        )
+    ).items():
         try:
             uid = int(meta.get("user_id", k))
         except (TypeError, ValueError, OverflowError):
@@ -166,7 +180,7 @@ def users_all_confirm_kb(audience: str = "all") -> InlineKeyboardMarkup:
 
 
 def user_card_kb(uid: int) -> InlineKeyboardMarkup:
-    meta = get_user_meta(uid) or {}
+    meta = get_user_meta_copy(uid) or {}
     state = str(meta.get("access_state") or ("approved" if meta.get("enabled", True) else "blocked"))
     enabled = state == "approved"
     role = meta.get("role", "user")

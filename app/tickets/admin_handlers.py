@@ -11,7 +11,7 @@ from telegram.ext import ContextTypes
 from ..bot.guards import authorized_ids, get_user_id, require_admin, staff_signature
 from ..bot.ui import html_escape
 from ..config import logger
-from ..storage import ImportantData
+from ..storage import ImportantData, get_admin_name_by_id
 from .history import _append_ticket_message, _now_iso
 from .notifications import _queue_ticket_text, _queue_user_notification
 from .operations import TicketFlowError, _safe_int, _ticket_is_assignee, _ticket_update
@@ -34,24 +34,22 @@ async def ticket_take_cb(
         await query.answer()
         return
     admin_name = staff_signature(update)
-    active_admins = authorized_ids(role_filter="admin")
 
     def assign(ticket: dict[str, Any]) -> dict[str, Any]:
         if str(ticket.get("status", "open")) == "closed":
             raise TicketFlowError("ticket_closed")
         assignee_id = _safe_int(ticket.get("assignee_id"))
-        if assignee_id and assignee_id != admin_id and assignee_id in active_admins:
+        if assignee_id and assignee_id != admin_id and get_admin_name_by_id(assignee_id) is not None:
             raise TicketFlowError("ticket_taken")
         if assignee_id == admin_id:
             raise TicketFlowError("already_assigned")
         updated = dict(ticket)
-        was_orphaned = bool(assignee_id and assignee_id not in active_admins)
         updated["assignee_id"] = admin_id
         updated["assignee_name"] = admin_name
         updated["assignee_signature_version"] = 1
         updated["status"] = "in_progress"
         updated["updated_at"] = _now_iso()
-        if was_orphaned:
+        if assignee_id:
             updated = dict(
                 _append_ticket_message(
                     updated,
@@ -65,7 +63,7 @@ async def ticket_take_cb(
         return updated
 
     def queue_assignment(config: ImportantData, updated: dict[str, Any]) -> None:
-        for other_id in [uid for uid in active_admins if uid != admin_id]:
+        for other_id in authorized_ids(role_filter="admin", exclude={admin_id}):
             _queue_ticket_text(
                 config,
                 uid=other_id,
@@ -82,7 +80,7 @@ async def ticket_take_cb(
         )
 
     try:
-        ticket = await _ticket_update(ticket_id, assign, queue_assignment)
+        ticket = await _ticket_update(ticket_id, assign, queue_assignment, actor_id=admin_id, as_admin=True)
     except TicketFlowError as error:
         code = str(error)
         logger.warning(
@@ -137,7 +135,6 @@ async def ticket_close_cb(
         await query.answer()
         return
     admin_name = staff_signature(update)
-    other_admin_ids = [uid for uid in authorized_ids(role_filter="admin") if uid != admin_id]
 
     def close(ticket: dict[str, Any]) -> dict[str, Any]:
         if str(ticket.get("status", "open")) == "closed":
@@ -162,7 +159,7 @@ async def ticket_close_cb(
             kind="ticket_closed_user",
             include_attachment=False,
         )
-        for other_id in other_admin_ids:
+        for other_id in authorized_ids(role_filter="admin", exclude={admin_id}):
             _queue_ticket_text(
                 config,
                 uid=other_id,
@@ -172,7 +169,7 @@ async def ticket_close_cb(
             )
 
     try:
-        ticket = await _ticket_update(ticket_id, close, queue_close)
+        ticket = await _ticket_update(ticket_id, close, queue_close, actor_id=admin_id, as_admin=True)
     except TicketFlowError as error:
         logger.warning(
             "Ticket close failed ticket_id=%s admin_id=%s reason=%s",

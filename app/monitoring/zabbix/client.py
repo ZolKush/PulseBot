@@ -77,6 +77,16 @@ class ZabbixClient:
         self._url = url
         self._token = token
         self._transport = transport
+        self._http: httpx.AsyncClient | None = None
+
+    async def __aenter__(self) -> ZabbixClient:
+        self._http = httpx.AsyncClient(transport=self._transport, timeout=10, follow_redirects=False)
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        client, self._http = self._http, None
+        if client is not None:
+            await client.aclose()
 
     async def _rpc(self, method: str, params: dict | list, *, authenticated: bool = True) -> Any:
         if not self._url or (authenticated and not self._token):
@@ -105,10 +115,9 @@ class ZabbixClient:
         if authenticated:
             headers["Authorization"] = f"Bearer {self._token}"
         request = {"jsonrpc": "2.0", "method": method, "params": params, "id": 1}
-        async with (
-            httpx.AsyncClient(transport=self._transport, timeout=10, follow_redirects=False) as client,
-            client.stream("POST", self._url, headers=headers, json=request) as response,
-        ):
+        if self._http is None:
+            raise RuntimeError("Use ZabbixClient as an async context manager")
+        async with self._http.stream("POST", self._url, headers=headers, json=request) as response:
             response.raise_for_status()
             data = bytearray()
             async for chunk in response.aiter_bytes():

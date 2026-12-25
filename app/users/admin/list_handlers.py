@@ -9,13 +9,14 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes, ConversationHandler
 
-from ...bot.guards import get_user_meta, require_admin
+from ...bot.guards import require_admin
 from ...bot.menu import show_main_menu
-from ...bot.ui import breadcrumbs, html_escape, ui_error_text
+from ...bot.ui import breadcrumbs, context_data, html_escape, ui_error_text
 from ...messaging.message_cleanup import record_navigation_result
+from ...storage import get_user_meta_copy
 from ..states import ADMIN_ALL_MENU, ADMIN_PICK, ADMIN_USER_MENU
 from ..views import user_card_kb, users_all_kb, users_list_kb, users_list_title
-from .navigation import conversation_data, get_users_filter, render_user_card, set_users_filter
+from .navigation import get_users_filter, render_user_card, set_users_filter
 
 
 @require_admin
@@ -86,10 +87,10 @@ async def users_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 raise
         return ADMIN_PICK
 
-    user_match = re.fullmatch(r"users:user:(\d+)", data)
+    user_match = re.fullmatch(r"users:(?:user|cfg):(\d+)", data)
     if user_match:
         user_id = int(user_match.group(1))
-        meta = get_user_meta(user_id)
+        meta = get_user_meta_copy(user_id)
         if not meta:
             active_filter = get_users_filter(context)
             await query.edit_message_text(
@@ -97,7 +98,7 @@ async def users_pick(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
                 reply_markup=users_list_kb(active_filter),
             )
             return ADMIN_PICK
-        conversation_data(context)["selected_uid"] = user_id
+        context_data(context)["selected_uid"] = user_id
         await query.edit_message_text(
             await render_user_card(meta),
             parse_mode=ParseMode.HTML,

@@ -8,7 +8,7 @@ from telegram import InlineKeyboardMarkup
 
 from ..bot.text_limits import clip_plain_text
 from ..bot.ui import format_dt_human
-from ..messaging.outbox import message_payload
+from ..messaging.payloads import message_payload
 from ..storage import (
     ImportantData,
     enqueue_important_outbox,

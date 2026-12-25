@@ -9,7 +9,6 @@ from telegram.ext import ContextTypes, ConversationHandler
 from ...bot.guards import (
     authorized_ids,
     get_user_id,
-    get_user_meta,
     require_admin,
     staff_title,
 )
@@ -17,6 +16,7 @@ from ...bot.ui import (
     breadcrumbs,
     clip_html,
     clip_text,
+    context_data,
     html_escape,
     ui_error_text,
     ui_ok_text,
@@ -24,9 +24,9 @@ from ...bot.ui import (
     wrap_as_codeblock_html,
 )
 from ...messaging.message_cleanup import record_navigation_result
-from ...messaging.outbox import message_payload
+from ...messaging.payloads import message_payload
 from ...runtime.logging import logger
-from ...storage import make_outbox_event
+from ...storage import get_user_meta_copy, make_outbox_event
 from ..states import (
     ADMIN_ALL_MENU,
     ADMIN_ALL_MSG_CONFIRM,
@@ -42,7 +42,7 @@ from ..views import (
     users_list_kb,
     users_list_title,
 )
-from .navigation import conversation_data, get_users_filter, render_user_card
+from .navigation import get_users_filter, render_user_card
 from .operations import queue_broadcast, queue_direct_message
 
 BROADCAST_AUDIENCE_KEY = "users_all_broadcast_audience"
@@ -80,7 +80,7 @@ async def users_all_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         audience = (query.data or "").rsplit(":", 1)[-1]
         if audience not in {"all", "admins"}:
             return ADMIN_ALL_MENU
-        conversation_data(context)[BROADCAST_AUDIENCE_KEY] = audience
+        context_data(context)[BROADCAST_AUDIENCE_KEY] = audience
         await query.edit_message_text(
             f"<b>{html_escape(breadcrumbs('Админ-панель', 'Пользователи', 'Рассылка', 'Текст'))}</b>\n\n"
             f"Получатели: <b>{html_escape(_audience_label(audience))}</b>.\n\n"
@@ -105,7 +105,7 @@ async def users_all_msg_text(update: Update, context: ContextTypes.DEFAULT_TYPE)
         if message:
             await message.reply_text(ui_error_text("пустой текст. Введите сообщение:"))
         return ADMIN_ALL_MSG_TEXT
-    data = conversation_data(context)
+    data = context_data(context)
     audience = str(data.get(BROADCAST_AUDIENCE_KEY) or "all")
     if audience not in {"all", "admins"}:
         audience = "all"
@@ -145,7 +145,7 @@ async def users_all_msg_confirm(update: Update, context: ContextTypes.DEFAULT_TY
     if callback_data != "users:allsend":
         return ADMIN_ALL_MSG_CONFIRM
 
-    user_data = conversation_data(context)
+    user_data = context_data(context)
     text = str(user_data.get(BROADCAST_TEXT_KEY, "")).strip()
     if not text:
         await query.edit_message_text(ui_error_text("текст рассылки потерян. Повторите позже."))
@@ -196,7 +196,7 @@ async def users_all_msg_confirm(update: Update, context: ContextTypes.DEFAULT_TY
 
 @require_admin
 async def users_user_msg_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    user_id = conversation_data(context).get("selected_uid")
+    user_id = context_data(context).get("selected_uid")
     message = update.effective_message
     if not isinstance(user_id, int):
         if message:
@@ -210,7 +210,7 @@ async def users_user_msg_text(update: Update, context: ContextTypes.DEFAULT_TYPE
             await record_navigation_result(update, result)
         return ADMIN_PICK
 
-    meta = get_user_meta(user_id)
+    meta = get_user_meta_copy(user_id)
     if not meta:
         if message:
             active_filter = get_users_filter(context)

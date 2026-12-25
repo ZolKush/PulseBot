@@ -13,6 +13,7 @@ from ..bot.ui import (
     SEP,
     clip_html_message,
     clip_text,
+    context_data,
     format_dt_human,
     html_escape,
     urgency_label,
@@ -28,7 +29,6 @@ from .history import (
 )
 from .models import Ticket
 from .operations import _safe_int, _ticket_can_user_reply, _ticket_is_assignee
-from .workflow import ticket_context_data
 
 
 def _ticket_status_label(ticket: Ticket | dict[str, Any]) -> str:
@@ -283,7 +283,7 @@ def ticket_confirm_kb() -> InlineKeyboardMarkup:
 
 
 def _ticket_preview_text(context: ContextTypes.DEFAULT_TYPE) -> str:
-    data = ticket_context_data(context)
+    data = context_data(context)
     subject = data.get("ticket_subject", "-")
     urgency = str(data.get("ticket_urgency", "p3"))
     text = clip_text(str(data.get("ticket_text", "")), limit=3000)

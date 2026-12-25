@@ -55,12 +55,12 @@ def _queue_new_problems(
 
 
 async def zabbix_problem_alerts_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    client = ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN)
     try:
-        hosts = await client.hosts()
-        if not hosts:
-            raise ZabbixError("No monitored hosts visible in Zabbix")
-        problems = await client.problems(hosts, staff=True)
+        async with ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN) as client:
+            hosts = await client.hosts()
+            if not hosts:
+                raise ZabbixError("No monitored hosts visible in Zabbix")
+            problems = await client.problems(hosts, staff=True)
     except ZabbixError as error:
         logger.warning("Zabbix alert polling failed: %s", error, extra={"action": "zabbix_alert_poll_failed"})
         return

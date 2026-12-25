@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import secrets
 import sqlite3
@@ -12,6 +11,7 @@ from contextlib import closing
 from typing import Literal, NamedTuple, TypeVar
 
 from .errors import PersistenceError
+from .workers import run_worker
 
 T = TypeVar("T")
 CaptchaStatus = Literal["verified", "exempt", "unverified"]
@@ -71,18 +71,7 @@ class CaptchaStore:
                     db.execute("BEGIN IMMEDIATE")
                 return operation(db, int(time.time()))
 
-        worker = asyncio.create_task(asyncio.to_thread(run))
-        try:
-            return await asyncio.shield(worker)
-        except asyncio.CancelledError:
-            # Do not release process resources while a writer can still commit.
-            while not worker.done():
-                try:
-                    await asyncio.shield(worker)
-                except asyncio.CancelledError:
-                    continue
-            worker.result()
-            raise
+        return await run_worker(run)
 
     async def allowed(self, user_id: int) -> bool:
         def read(db: sqlite3.Connection, now: int) -> bool:

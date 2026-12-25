@@ -168,9 +168,7 @@ class Synchronizer:
 
     async def refresh_user(self, remote_id: int) -> None:
         """A webhook supplies only the numeric id. All values come from REST."""
-        local = {
-            uid: meta for uid, meta in authorized_users_snapshot().items() if meta.get("remnawave_id") == remote_id
-        }
+        local = authorized_users_snapshot(remote_id=remote_id)
         user = await self.client.get_user(remote_id)
         if not local:
             if user is None:

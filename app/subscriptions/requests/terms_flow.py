@@ -16,7 +16,7 @@ from ...messaging.message_cleanup import record_navigation_result
 from ...messaging.review_navigation import retire_review_card_message
 from ...messaging.review_sync import record_review_delivery, review_completion, sync_service_review_messages
 from ...runtime.logging import logger
-from ...storage import get_user_meta_copy, service_requests_snapshot, update_user_data
+from ...storage import get_service_request_copy, get_user_meta_copy, update_user_data
 from . import state
 from .terms import parse_terms, terms_version, update_request_terms
 from .views import request_card, request_markup
@@ -36,7 +36,7 @@ async def terms_input_start_cb(update: Update, context: ContextTypes.DEFAULT_TYP
         return ConversationHandler.END
     await query.answer()
     request_id = int(match.group(1))
-    request = service_requests_snapshot().get(str(request_id))
+    request = get_service_request_copy(request_id)
     if not request or request.get("kind") != "purchase" or request.get("status") != "pending":
         await query.edit_message_text("Цена и срок доступны для изменения только до отправки реквизитов.")
         return ConversationHandler.END
@@ -117,7 +117,10 @@ async def confirm_terms(
     )
     state.clear_request_context(context)
     if outcome == "updated":
-        request = service_requests_snapshot()[str(request_id)]
+        request = get_service_request_copy(request_id)
+        if request is None:
+            await query.edit_message_text("Заявка не найдена.")
+            return ConversationHandler.END
         await query.edit_message_text(
             "✅ Условия сохранены. Можно отправить реквизиты.\n\n"
             + clip_html_message(request_card(request, get_user_meta_copy(int(request["user_id"])) or {}), limit=3900),

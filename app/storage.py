@@ -6,9 +6,7 @@ Importing this module performs no filesystem I/O. The launcher calls
 
 from __future__ import annotations
 
-import copy
 from pathlib import Path
-from typing import Any
 
 from .config import DATA_DIR
 from .persistence.aggregates import ImportantData, UpdateAborted, UserData
@@ -40,22 +38,6 @@ def initialize_storage(
     return _FACADE.initialize(data_dir, create=create, captcha_enabled=captcha_enabled)
 
 
-def initialize_empty_storage_for_tests(data_dir: Path | str) -> int:
-    return initialize_storage(data_dir, create=True)
-
-
-def is_storage_initialized() -> bool:
-    return _FACADE.is_initialized()
-
-
-def storage_data_dir() -> Path:
-    return _FACADE.data_dir()
-
-
-def storage_revision() -> int:
-    return _FACADE.revision()
-
-
 async def captcha_allowed(user_id: int) -> bool:
     return await _FACADE.captcha().allowed(user_id)
 
@@ -80,58 +62,26 @@ update_user_data = _FACADE.update_user_data
 update_important_data = _FACADE.update_important_data
 get_user_meta_copy = _FACADE.user_meta
 authorized_users_snapshot = _FACADE.authorized_users
+get_service_request_copy = _FACADE.service_request
 service_requests_snapshot = _FACADE.service_requests
 product_settings_snapshot = _FACADE.product_settings
-audit_log_snapshot = _FACADE.audit_log
-get_owner_meta_copy = _FACADE.owner_meta
 get_user_audit_entries = _FACADE.user_audit_entries
 get_active_maintenance = _FACADE.active_maintenance
 get_scheduled_maintenance = _FACADE.scheduled_maintenance
 get_ticket_copy = _FACADE.ticket
-get_all_tickets_snapshot = _FACADE.all_tickets
+ticket_summaries_snapshot = _FACADE.ticket_summaries
 ticket_creations_snapshot = _FACADE.ticket_creations
 get_user_open_tickets = _FACADE.user_open_tickets
 get_admin_name_by_id = _FACADE.admin_name
 get_captcha_status = _FACADE.captcha_status
 captcha_passes_snapshot = _FACADE.captcha_passes
 outbox_snapshot = _FACADE.outbox
-get_outbox_event = _FACADE.outbox_event
+due_outbox = _FACADE.due_outbox
+retire_outbox = _FACADE.retire_outbox
+get_outbox_delivery = _FACADE.delivery
+update_outbox_recipient = _FACADE.update_recipient
 mutate_user_meta = _FACADE.mutate_user_meta
 mutate_outbox_event = _FACADE.mutate_outbox
-
-
-async def upsert_user_meta(user_id: int, meta: dict[str, Any]) -> dict[str, Any]:
-    def apply(aggregate: UserData) -> dict[str, Any]:
-        normalized = UserData._normalize_user(meta)
-        normalized["user_id"] = int(user_id)
-        aggregate.authorized_users[str(user_id)] = normalized
-        return copy.deepcopy(normalized)
-
-    return await update_user_data(apply)
-
-
-async def set_maintenance_record(payload: dict[str, Any]) -> dict[str, Any]:
-    def apply(aggregate: ImportantData) -> dict[str, Any]:
-        aggregate.maintenance = copy.deepcopy(payload)
-        return copy.deepcopy(payload)
-
-    return await update_important_data(apply)
-
-
-async def set_scheduled_maintenance_record(payload: dict[str, Any]) -> dict[str, Any]:
-    def apply(aggregate: ImportantData) -> dict[str, Any]:
-        aggregate.scheduled_maintenance = copy.deepcopy(payload)
-        return copy.deepcopy(payload)
-
-    return await update_important_data(apply)
-
-
-async def set_ticket_record(ticket_id: int, payload: dict[str, Any]) -> dict[str, Any]:
-    def apply(aggregate: ImportantData) -> dict[str, Any]:
-        aggregate.tickets[str(ticket_id)] = copy.deepcopy(payload)
-        return copy.deepcopy(payload)
-
-    return await update_important_data(apply)
 
 
 __all__ = [
@@ -152,26 +102,26 @@ __all__ = [
     "enqueue_user_outbox",
     "get_active_maintenance",
     "get_admin_name_by_id",
-    "get_all_tickets_snapshot",
+    "ticket_summaries_snapshot",
     "get_captcha_status",
-    "get_owner_meta_copy",
     "get_scheduled_maintenance",
     "get_ticket_copy",
     "get_user_audit_entries",
     "get_user_meta_copy",
     "get_user_open_tickets",
-    "initialize_empty_storage_for_tests",
     "initialize_storage",
-    "is_storage_initialized",
     "make_outbox_event",
     "mutate_outbox_event",
     "mutate_user_meta",
     "next_service_request_id",
     "outbox_snapshot",
+    "due_outbox",
+    "retire_outbox",
+    "get_outbox_delivery",
+    "update_outbox_recipient",
     "product_settings_snapshot",
+    "get_service_request_copy",
     "service_requests_snapshot",
-    "storage_data_dir",
-    "storage_revision",
     "suppress_user_outbox_recipient",
     "ticket_creations_snapshot",
     "update_important_data",

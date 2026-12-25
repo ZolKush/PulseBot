@@ -9,6 +9,7 @@ from telegram.constants import ParseMode
 from telegram.ext import ContextTypes, ConversationHandler
 
 from ..bot.guards import display_name, get_user_id, require_admin, require_auth, staff_signature
+from ..bot.ui import context_data
 from ..config import logger
 from ..storage import ImportantData, get_ticket_copy
 from .history import _append_ticket_message, _now_iso
@@ -33,7 +34,6 @@ from .workflow import (
     _clear_ticket_ctx,
     _extract_message_payload,
     _parse_ticket_callback_id,
-    ticket_context_data,
 )
 
 
@@ -76,7 +76,7 @@ async def ticket_admin_reply_start(
         )
         return ConversationHandler.END
     await query.answer()
-    data = ticket_context_data(context)
+    data = context_data(context)
     data["ticket_reply_ticket_id"] = ticket_id
     data["ticket_reply_role"] = "admin"
     await query.edit_message_text(
@@ -121,7 +121,7 @@ async def ticket_user_reply_start(
         )
         return ConversationHandler.END
     await query.answer()
-    data = ticket_context_data(context)
+    data = context_data(context)
     data["ticket_reply_ticket_id"] = ticket_id
     data["ticket_reply_role"] = "user"
     await query.edit_message_text(
@@ -140,7 +140,7 @@ async def ticket_admin_reply_text(
 ) -> int:
     message = update.effective_message
     text, attachment = _extract_message_payload(message)
-    ticket_id = _safe_int(ticket_context_data(context).get("ticket_reply_ticket_id"))
+    ticket_id = _safe_int(context_data(context).get("ticket_reply_ticket_id"))
     admin_id = get_user_id(update)
     if not ticket_id or admin_id is None:
         return ConversationHandler.END
@@ -188,7 +188,7 @@ async def ticket_admin_reply_text(
         )
 
     try:
-        ticket = await _ticket_update(ticket_id, reply, queue_reply)
+        ticket = await _ticket_update(ticket_id, reply, queue_reply, actor_id=admin_id, as_admin=True)
     except TicketFlowError as error:
         logger.warning(
             "Ticket admin reply failed ticket_id=%s admin_id=%s reason=%s",
@@ -231,7 +231,7 @@ async def ticket_user_reply_text(
 ) -> int:
     message = update.effective_message
     text, attachment = _extract_message_payload(message)
-    ticket_id = _safe_int(ticket_context_data(context).get("ticket_reply_ticket_id"))
+    ticket_id = _safe_int(context_data(context).get("ticket_reply_ticket_id"))
     uid = get_user_id(update)
     if not ticket_id or uid is None:
         return ConversationHandler.END
@@ -279,7 +279,7 @@ async def ticket_user_reply_text(
             )
 
     try:
-        ticket = await _ticket_update(ticket_id, reply, queue_reply)
+        ticket = await _ticket_update(ticket_id, reply, queue_reply, actor_id=uid, as_admin=False)
     except TicketFlowError as error:
         logger.warning(
             "Ticket user reply failed ticket_id=%s user_id=%s reason=%s",

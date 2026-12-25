@@ -21,7 +21,7 @@ from .schema import validate_store_data
 from .snapshots import BackendSnapshot, StoreSnapshot
 from .sqlite_records import read_store, read_zabbix_alerts, write_store, write_zabbix_alerts
 from .sqlite_schema import ARCHIVE_TABLES, DATABASE_FILENAME, INDEXED_STORES, SCHEMA_VERSION, create_schema
-from .unit_of_work import JsonUnitOfWork
+from .unit_of_work import UnitOfWork
 
 
 class SQLiteBackend:
@@ -61,14 +61,14 @@ class SQLiteBackend:
         """Check all stores without recovering a hot journal."""
         return self._read_snapshot(read_only=True)
 
-    def snapshot(self) -> BackendSnapshot:
-        return self._read_snapshot(read_only=False)
+    def snapshot(self, previous: BackendSnapshot | None = None) -> BackendSnapshot:
+        return self._read_snapshot(read_only=False, previous=previous)
 
-    def _read_snapshot(self, *, read_only: bool) -> BackendSnapshot:
+    def _read_snapshot(self, *, read_only: bool, previous: BackendSnapshot | None = None) -> BackendSnapshot:
         with contextlib.closing(self.connect(read_only=read_only)) as connection:
             connection.execute("BEGIN")
             try:
-                result = self._load(connection, runtime_only=self._runtime_only and not read_only)
+                result = self._load(connection, runtime_only=self._runtime_only and not read_only, previous=previous)
             finally:
                 connection.rollback()
             return result
@@ -134,7 +134,9 @@ class SQLiteBackend:
                     Path(str(temporary) + "-journal").unlink()
             return self.snapshot()
 
-    def commit(self, *, base_revision: int, changes: Mapping[str, Any]) -> BackendSnapshot:
+    def commit(
+        self, *, base_revision: int, changes: Mapping[str, Any], previous: BackendSnapshot | None = None
+    ) -> BackendSnapshot:
         unknown = sorted(set(changes) - set(STORE_SPECS))
         if unknown:
             raise SchemaError(f"unknown stores in commit: {unknown}")
@@ -144,11 +146,11 @@ class SQLiteBackend:
         for name, data in changes.items():
             validate_store_data(name, 1, data)
         with contextlib.closing(self.connect()) as connection:
-            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("BEGIN IMMEDIATE" if changes else "BEGIN")
             committed = False
             tx_id = ""
             try:
-                current = self._load(connection, runtime_only=self._runtime_only)
+                current = self._load(connection, runtime_only=self._runtime_only, previous=previous)
                 if current.revision != base_revision:
                     raise StorageConflictError(
                         f"stale storage revision {base_revision}; current revision is {current.revision}"
@@ -171,7 +173,7 @@ class SQLiteBackend:
                 connection.execute(
                     "UPDATE storage_metadata SET revision=revision+1, transaction_id=? WHERE singleton=1", (tx_id,)
                 )
-                result = self._load(connection, runtime_only=self._runtime_only)
+                result = self._load(connection, runtime_only=self._runtime_only, previous=current)
                 self._checkpoint("before_commit")
                 connection.commit()
                 committed = True
@@ -183,8 +185,8 @@ class SQLiteBackend:
                 connection.rollback()
                 raise
 
-    def unit_of_work(self) -> JsonUnitOfWork:
-        return JsonUnitOfWork(self)
+    def unit_of_work(self, previous: BackendSnapshot | None = None) -> UnitOfWork:
+        return UnitOfWork(self, previous)
 
     def connect(self, *, read_only: bool = False) -> sqlite3.Connection:
         if not self.database_path.is_file():
@@ -205,7 +207,9 @@ class SQLiteBackend:
             raise
         return connection
 
-    def _load(self, connection: sqlite3.Connection, *, runtime_only: bool = False) -> BackendSnapshot:
+    def _load(
+        self, connection: sqlite3.Connection, *, runtime_only: bool = False, previous: BackendSnapshot | None = None
+    ) -> BackendSnapshot:
         try:
             row = connection.execute(
                 "SELECT schema_version, revision, transaction_id, migration FROM storage_metadata WHERE singleton=1"
@@ -231,6 +235,12 @@ class SQLiteBackend:
                 if not isinstance(version, int) or version < 1 or version > revision:
                     raise SchemaError(f"invalid SQLite store revision: {name}")
                 if runtime_only and name in ARCHIVE_TABLES:
+                    continue
+                # Only a snapshot from this same runtime may be reused. Bootstrap,
+                # migration and read-only inspection always validate all v1 data.
+                prior = previous.stores.get(name) if previous and runtime_only else None
+                if prior is not None and prior.revision == version:
+                    stores[name] = prior
                     continue
                 if runtime_only and name == ZABBIX_ALERTS_STORE:
                     data = read_zabbix_alerts(connection)

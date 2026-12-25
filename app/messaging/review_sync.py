@@ -11,7 +11,7 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from ..config import logger
-from ..storage import get_user_meta_copy, service_requests_snapshot
+from ..storage import get_service_request_copy, get_user_meta_copy, service_requests_snapshot
 from ..users.staff import is_admin_meta
 from .review_refs import (
     REVIEW_COMPLETION_TYPE,
@@ -214,12 +214,12 @@ async def refresh_service_review_message(
 ) -> str:
     from ..subscriptions.requests.views import request_card, request_markup
 
-    request = service_requests_snapshot().get(str(request_id))
+    request = get_service_request_copy(request_id)
     if not isinstance(request, dict):
         return "ok"
 
     def render() -> tuple[str, Any]:
-        current = service_requests_snapshot().get(str(request_id))
+        current = get_service_request_copy(request_id)
         if current is None:
             return "⚠️ Заявка больше не существует.", None
         user_meta = get_user_meta_copy(int(current.get("user_id", 0) or 0)) or {}
@@ -250,7 +250,7 @@ async def sync_service_review_messages(
     *,
     exclude: Collection[tuple[int, int]] = (),
 ) -> None:
-    request = service_requests_snapshot().get(str(request_id))
+    request = get_service_request_copy(request_id)
     if not isinstance(request, dict):
         return
     refs = request.get("review_messages")
@@ -285,7 +285,7 @@ async def sync_service_review_messages_for_user(
 ) -> None:
     """Refresh every request card affected by a mutation of one user."""
 
-    requests = service_requests_snapshot()
+    requests = service_requests_snapshot(user_id=user_id)
     request_ids = sorted(
         int(request.get("id", 0) or 0)
         for request in requests.values()

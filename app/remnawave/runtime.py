@@ -16,7 +16,7 @@ from ..storage import service_requests_snapshot
 from .account_state import availability
 from .client import PanelClient, PanelError
 from .migration import Migration
-from .queue import OPERATION, pending_requests
+from .queue import OPERATION, PENDING, pending_requests
 from .sync import Synchronizer
 from .webhooks import WebhookServer
 from .worker import OperationWorker
@@ -117,7 +117,7 @@ class Integration:
 def _ready_requests() -> bool:
     seen = set()
     now = time.time()
-    for row in pending_requests(service_requests_snapshot()):
+    for row in pending_requests(service_requests_snapshot(status=PENDING)):
         if row["user_id"] in seen:
             continue
         seen.add(row["user_id"])

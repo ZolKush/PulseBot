@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ...bot.ui import html_escape
-from ...messaging.outbox import message_payload
+from ...messaging.payloads import message_payload
 from ...remnawave.account_state import managed, user_changes_available, uses_panel
 from ...storage import (
     UserData,

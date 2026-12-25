@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import os
 import sqlite3
@@ -16,6 +15,7 @@ from typing import TypeVar
 from .errors import SchemaError
 from .io import fsync_directory, secure_directory, tighten_file_permissions
 from .sqlite_backend import SQLiteBackend
+from .workers import run_worker
 
 T = TypeVar("T")
 JOURNAL_RETENTION = 30 * 24 * 3600
@@ -60,19 +60,7 @@ class RemnaWaveStore:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
                 return fn(db)
 
-        return await self._thread(run)
-
-    @staticmethod
-    async def _thread(fn: Callable[[], T]) -> T:
-        task = asyncio.create_task(asyncio.to_thread(fn))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            while not task.done():
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(task)
-            task.result()
-            raise
+        return await run_worker(run)
 
     async def install(self, *, backup: bool = True) -> None:
         def current(db: sqlite3.Connection) -> bool:
@@ -138,7 +126,7 @@ class RemnaWaveStore:
             finally:
                 temporary.unlink(missing_ok=True)
 
-        return await self._thread(create)
+        return await run_worker(create)
 
     async def read_control(self) -> dict[str, int]:
         def read(db: sqlite3.Connection) -> dict[str, int]:

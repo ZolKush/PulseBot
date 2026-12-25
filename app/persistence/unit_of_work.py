@@ -2,24 +2,26 @@
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Protocol
 
-from .errors import CommittedTransactionError, PreparedTransactionError
+from .errors import CommittedTransactionError
 from .layout import ZABBIX_ALERTS_STORE
 from .repositories import IndexedRepository, ListRepository, MappingRepository
 from .snapshots import BackendSnapshot
+from .workers import run_worker
 
 
 class BackendProtocol(Protocol):
-    def snapshot(self) -> BackendSnapshot: ...
+    def snapshot(self, previous: BackendSnapshot | None = None) -> BackendSnapshot: ...
 
-    def commit(self, *, base_revision: int, changes: Mapping[str, Any]) -> BackendSnapshot: ...
+    def commit(
+        self, *, base_revision: int, changes: Mapping[str, Any], previous: BackendSnapshot | None = None
+    ) -> BackendSnapshot: ...
 
 
-class JsonUnitOfWork:
+class UnitOfWork:
     """Mutable repository snapshot committed as one durable backend transaction."""
 
     profiles: MappingRepository
@@ -51,19 +53,18 @@ class JsonUnitOfWork:
         "tickets": "support.tickets",
     }
 
-    def __init__(self, backend: BackendProtocol) -> None:
+    def __init__(self, backend: BackendProtocol, previous: BackendSnapshot | None = None) -> None:
         self.backend = backend
-        self._snapshot: BackendSnapshot | None = None
-        self._original: dict[str, Any] = {}
+        self._snapshot = previous
         self._entered = False
         self._committed = False
         self._rolled_back = False
         self._closed = False
 
-    def __enter__(self) -> JsonUnitOfWork:
+    def __enter__(self) -> UnitOfWork:
         if self._entered or self._closed:
             raise RuntimeError("Unit of Work cannot be entered more than once")
-        self._open(self.backend.snapshot())
+        self._open(self.backend.snapshot(self._snapshot))
         return self
 
     def __exit__(
@@ -76,10 +77,10 @@ class JsonUnitOfWork:
             self.rollback()
         self._closed = True
 
-    async def __aenter__(self) -> JsonUnitOfWork:
+    async def __aenter__(self) -> UnitOfWork:
         if self._entered or self._closed:
             raise RuntimeError("Unit of Work cannot be entered more than once")
-        snapshot = await asyncio.to_thread(self.backend.snapshot)
+        snapshot = await run_worker(self.backend.snapshot, self._snapshot)
         self._open(snapshot)
         return self
 
@@ -101,41 +102,14 @@ class JsonUnitOfWork:
             raise RuntimeError("Unit of Work has already been committed")
         changes = self._changes()
         try:
-            self._snapshot = self.backend.commit(base_revision=snapshot.revision, changes=changes)
-        except (PreparedTransactionError, CommittedTransactionError):
+            self._snapshot = self.backend.commit(base_revision=snapshot.revision, changes=changes, previous=snapshot)
+        except CommittedTransactionError:
             self._committed = True
             raise
         self._committed = True
 
     async def commit_async(self) -> None:
-        snapshot = self._require_active()
-        if self._rolled_back:
-            raise RuntimeError("Unit of Work has already been rolled back")
-        if self._committed:
-            raise RuntimeError("Unit of Work has already been committed")
-        changes = self._changes()
-        task = asyncio.create_task(
-            asyncio.to_thread(
-                self.backend.commit,
-                base_revision=snapshot.revision,
-                changes=changes,
-            )
-        )
-        try:
-            self._snapshot = await asyncio.shield(task)
-        except asyncio.CancelledError:
-            try:
-                self._snapshot = await task
-            except (PreparedTransactionError, CommittedTransactionError):
-                self._committed = True
-                raise
-            self._committed = True
-            raise
-        except (PreparedTransactionError, CommittedTransactionError):
-            self._committed = True
-            raise
-        else:
-            self._committed = True
+        await run_worker(self.commit)
 
     def rollback(self) -> None:
         self._require_active()
@@ -149,25 +123,21 @@ class JsonUnitOfWork:
 
     def _open(self, snapshot: BackendSnapshot) -> None:
         self._snapshot = snapshot
-        names = (*self._MAPPING_STORES.values(), *self._INDEXED_STORES.values(), "audit.events")
-        self._original = {name: snapshot.data(name) for name in names}
-        for attribute, store_name in self._MAPPING_STORES.items():
-            setattr(self, attribute, MappingRepository(self._original[store_name]))
-        for attribute, store_name in self._INDEXED_STORES.items():
-            setattr(self, attribute, IndexedRepository(self._original[store_name]))
-        self.audit = ListRepository(self._original["audit.events"])
+        for attr, name in self._MAPPING_STORES.items():
+            setattr(self, attr, MappingRepository(snapshot.stores[name].data))
+        for attr, name in self._INDEXED_STORES.items():
+            setattr(self, attr, IndexedRepository(snapshot.stores[name].data))
+        self.audit = ListRepository(snapshot.stores["audit.events"].data)
         self._entered = True
 
     def _changes(self) -> dict[str, Any]:
-        exports: dict[str, Any] = {}
-        for attribute, store_name in self._MAPPING_STORES.items():
-            mapping_repository: MappingRepository = getattr(self, attribute)
-            exports[store_name] = mapping_repository.export()
-        for attribute, store_name in self._INDEXED_STORES.items():
-            indexed_repository: IndexedRepository = getattr(self, attribute)
-            exports[store_name] = indexed_repository.export()
-        exports["audit.events"] = self.audit.export()
-        return {name: data for name, data in exports.items() if data != self._original[name]}
+        stores = self._require_active().stores
+        changes = {}
+        for attr, name in {**self._MAPPING_STORES, **self._INDEXED_STORES, "audit": "audit.events"}.items():
+            repository = getattr(self, attr)
+            if repository.changed(stores[name].data):
+                changes[name] = repository.export()
+        return changes
 
     def _require_active(self) -> BackendSnapshot:
         if not self._entered or self._snapshot is None or self._closed:
@@ -175,4 +145,4 @@ class JsonUnitOfWork:
         return self._snapshot
 
 
-__all__ = ["JsonUnitOfWork"]
+__all__ = ["UnitOfWork"]

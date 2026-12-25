@@ -2,20 +2,21 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import io
 import json
-import pickle  # nosec B403 -- trusted local state uses PTB's pinned bot-aware codec.
+
+# Trusted local state uses PTB's pinned bot-aware codec.
+import pickle  # nosec B403
 import sqlite3
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from telegram.ext import BasePersistence
 from telegram.ext._picklepersistence import _BotPickler, _BotUnpickler
 
-T = TypeVar("T")
+from ..persistence.workers import run_worker
+
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS telegram_data ("
     "kind TEXT NOT NULL, entity_key TEXT NOT NULL, payload BLOB NOT NULL, "
@@ -64,20 +65,6 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
         # PTB's serializer is required to restore the current bot into objects.
         return _BotUnpickler(self.bot, io.BytesIO(payload)).load()
 
-    async def _run(self, operation: Callable[..., T], *args: Any) -> T:
-        task = asyncio.create_task(asyncio.to_thread(operation, *args))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            # A commit already executing in a thread must finish before shutdown.
-            while not task.done():
-                try:
-                    await asyncio.shield(task)
-                except asyncio.CancelledError:
-                    continue
-            task.result()
-            raise
-
     def _read_data(self, kind: str) -> dict[str, Any]:
         with contextlib.closing(self._connect()) as connection:
             rows = connection.execute(
@@ -121,40 +108,40 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
                 )
 
     async def get_user_data(self) -> dict[int, dict]:
-        return {int(key): value for key, value in (await self._run(self._read_data, "user")).items()}
+        return {int(key): value for key, value in (await run_worker(self._read_data, "user")).items()}
 
     async def get_chat_data(self) -> dict[int, dict]:
-        return {int(key): value for key, value in (await self._run(self._read_data, "chat")).items()}
+        return {int(key): value for key, value in (await run_worker(self._read_data, "chat")).items()}
 
     async def get_bot_data(self) -> dict:
-        return (await self._run(self._read_data, "bot")).get("0", {})
+        return (await run_worker(self._read_data, "bot")).get("0", {})
 
     async def get_callback_data(self) -> Any:
-        return (await self._run(self._read_data, "callback")).get("0")
+        return (await run_worker(self._read_data, "callback")).get("0")
 
     async def get_conversations(self, name: str) -> dict[tuple, object]:
-        return await self._run(self._read_conversations, name)
+        return await run_worker(self._read_conversations, name)
 
     async def update_user_data(self, user_id: int, data: dict) -> None:
-        await self._run(self._write_data, "user", str(user_id), data)
+        await run_worker(self._write_data, "user", str(user_id), data)
 
     async def update_chat_data(self, chat_id: int, data: dict) -> None:
-        await self._run(self._write_data, "chat", str(chat_id), data)
+        await run_worker(self._write_data, "chat", str(chat_id), data)
 
     async def update_bot_data(self, data: dict) -> None:
-        await self._run(self._write_data, "bot", "0", data)
+        await run_worker(self._write_data, "bot", "0", data)
 
     async def update_callback_data(self, data: Any) -> None:
-        await self._run(self._write_data, "callback", "0", data)
+        await run_worker(self._write_data, "callback", "0", data)
 
     async def update_conversation(self, name: str, key: tuple, new_state: object | None) -> None:
-        await self._run(self._write_conversation, name, key, new_state)
+        await run_worker(self._write_conversation, name, key, new_state)
 
     async def drop_user_data(self, user_id: int) -> None:
-        await self._run(self._drop_data, "user", str(user_id))
+        await run_worker(self._drop_data, "user", str(user_id))
 
     async def drop_chat_data(self, chat_id: int) -> None:
-        await self._run(self._drop_data, "chat", str(chat_id))
+        await run_worker(self._drop_data, "chat", str(chat_id))
 
     async def refresh_user_data(self, user_id: int, user_data: dict) -> None:
         """A single bot process owns the in-memory PTB context between updates."""

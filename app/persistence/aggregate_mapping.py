@@ -23,10 +23,10 @@ from .normalization import (
     normalize_product_settings,
     normalize_service_requests,
 )
-from .unit_of_work import JsonUnitOfWork
+from .unit_of_work import UnitOfWork
 
 
-def user_data_from_uow(uow: JsonUnitOfWork) -> UserData:
+def user_data_from_uow(uow: UnitOfWork) -> UserData:
     profiles = uow.profiles.export()
     grants = uow.access.export()
     accounts = uow.subscriptions.export()
@@ -63,7 +63,7 @@ def user_data_from_uow(uow: JsonUnitOfWork) -> UserData:
     )
 
 
-def important_data_from_uow(uow: JsonUnitOfWork) -> ImportantData:
+def important_data_from_uow(uow: UnitOfWork) -> ImportantData:
     tickets_store = uow.tickets.export()
     raw_messages = uow.ticket_messages.export()
     tickets: dict[str, Any] = {}
@@ -89,13 +89,49 @@ def important_data_from_uow(uow: JsonUnitOfWork) -> ImportantData:
     )
 
 
-def apply_user_data(uow: JsonUnitOfWork, aggregate: UserData) -> None:
-    profiles: dict[str, Any] = {}
-    grants: dict[str, Any] = {}
-    accounts: dict[str, Any] = {}
+def apply_user_data(uow: UnitOfWork, aggregate: UserData, previous: UserData) -> None:
+    # Imported records can omit optional fields. Only project changed sections
+    # so a nickname edit does not write defaults to grants, accounts or settings.
+    if aggregate.authorized_users != previous.authorized_users:
+        _apply_users(uow, aggregate, previous)
+    if aggregate.request_seq != previous.request_seq or aggregate.service_requests != previous.service_requests:
+        requests = normalize_service_requests(aggregate.service_requests)
+        if set(requests) != set(aggregate.service_requests):
+            raise SchemaError("service request update contains invalid records")
+        try:
+            request_seq = max(0, int(aggregate.request_seq or 0))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise SchemaError("request sequence must be a non-negative integer") from exc
+        if requests:
+            request_seq = max(request_seq, max(map(int, requests)))
+        uow.service_requests.replace_all(next_id=request_seq, items=requests)
+    if aggregate.product_settings != previous.product_settings:
+        settings = normalize_product_settings(aggregate.product_settings)
+        if _select(settings, BILLING_FIELDS) != _select(previous.product_settings, BILLING_FIELDS):
+            uow.billing_settings.replace(_select(settings, BILLING_FIELDS))
+        if _select(settings, HELP_FIELDS) != _select(previous.product_settings, HELP_FIELDS):
+            uow.help_and_contacts.replace(_select(settings, HELP_FIELDS))
+    if aggregate.audit_log != previous.audit_log:
+        audit = normalize_audit_log(aggregate.audit_log)
+        if len(audit) != min(len(aggregate.audit_log), 2000):
+            raise SchemaError("audit update contains invalid records")
+        uow.audit.replace(audit)
+    if aggregate.outbox != previous.outbox:
+        _replace_outbox_origin(uow, "user", aggregate.outbox)
+
+
+def _apply_users(uow: UnitOfWork, aggregate: UserData, previous: UserData) -> None:
+    sections = ((uow.profiles, PROFILE_FIELDS), (uow.access, ACCESS_FIELDS), (uow.subscriptions, SUBSCRIPTION_FIELDS))
+    for removed in previous.authorized_users.keys() - aggregate.authorized_users.keys():
+        for repository, _fields in sections:
+            repository.remove(removed)
+    normalized = {}
     for raw_key, raw_meta in aggregate.authorized_users.items():
         if not isinstance(raw_meta, dict):
             raise SchemaError(f"authorized_users.{raw_key} must be an object")
+        prior = previous.authorized_users.get(raw_key)
+        if raw_meta == prior:
+            continue
         meta = UserData._normalize_user(raw_meta)
         unknown = sorted(set(meta) - KNOWN_USER_FIELDS)
         if unknown:
@@ -106,36 +142,38 @@ def apply_user_data(uow: JsonUnitOfWork, aggregate: UserData) -> None:
             raise SchemaError(f"authorized_users.{raw_key} has an invalid user_id") from exc
         if user_id <= 0 or str(user_id) != str(raw_key):
             raise SchemaError(f"authorized_users key/id mismatch for {raw_key!r}")
-        profiles[str(user_id)] = _select(meta, PROFILE_FIELDS)
-        grants[str(user_id)] = _select(meta, ACCESS_FIELDS)
-        accounts[str(user_id)] = _select(meta, SUBSCRIPTION_FIELDS)
-    _ensure_single_owner(grants)
-
-    requests = normalize_service_requests(aggregate.service_requests)
-    if set(requests) != set(aggregate.service_requests):
-        raise SchemaError("service request update contains invalid records")
-    try:
-        request_seq = max(0, int(aggregate.request_seq or 0))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise SchemaError("request sequence must be a non-negative integer") from exc
-    if requests:
-        request_seq = max(request_seq, max(map(int, requests)))
-    settings = normalize_product_settings(aggregate.product_settings)
-    audit = normalize_audit_log(aggregate.audit_log)
-    if len(audit) != min(len(aggregate.audit_log), 2000):
-        raise SchemaError("audit update contains invalid records")
-
-    uow.profiles.replace(profiles)
-    uow.access.replace(grants)
-    uow.subscriptions.replace(accounts)
-    uow.service_requests.replace_all(next_id=request_seq, items=requests)
-    uow.billing_settings.replace(_select(settings, BILLING_FIELDS))
-    uow.help_and_contacts.replace(_select(settings, HELP_FIELDS))
-    uow.audit.replace(audit)
-    _replace_outbox_origin(uow, "user", aggregate.outbox)
+        normalized[raw_key] = meta
+        for repository, fields in sections:
+            values = _select(meta, fields)
+            if prior is None or _select(prior, fields) != values:
+                repository.put(user_id, values)
+    _ensure_single_owner({**aggregate.authorized_users, **normalized})
 
 
-def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
+def apply_important_data(uow: UnitOfWork, aggregate: ImportantData, previous: ImportantData) -> None:
+    if aggregate.tickets != previous.tickets or aggregate.tickets_seq != previous.tickets_seq:
+        _apply_tickets(uow, aggregate)
+    if (
+        aggregate.maintenance != previous.maintenance
+        or aggregate.scheduled_maintenance != previous.scheduled_maintenance
+    ):
+        uow.maintenance.replace(
+            {
+                "active": _object(aggregate.maintenance, "maintenance"),
+                "scheduled": _object(aggregate.scheduled_maintenance, "scheduled_maintenance"),
+            }
+        )
+    if aggregate.outbox != previous.outbox:
+        _replace_outbox_origin(uow, "important", aggregate.outbox)
+    if aggregate.zabbix_alerts == previous.zabbix_alerts:
+        return
+    if aggregate.zabbix_alerts:
+        uow.node_status_cache.put(ZABBIX_ALERTS_KEY, _object(aggregate.zabbix_alerts, ZABBIX_ALERTS_KEY))
+    else:
+        uow.node_status_cache.remove(ZABBIX_ALERTS_KEY)
+
+
+def _apply_tickets(uow: UnitOfWork, aggregate: ImportantData) -> None:
     try:
         tickets_seq = max(0, int(aggregate.tickets_seq or 0))
     except (TypeError, ValueError, OverflowError) as exc:
@@ -156,17 +194,6 @@ def apply_important_data(uow: JsonUnitOfWork, aggregate: ImportantData) -> None:
 
     uow.tickets.replace_all(next_id=tickets_seq, items=tickets)
     uow.ticket_messages.replace(messages)
-    uow.maintenance.replace(
-        {
-            "active": _object(aggregate.maintenance, "maintenance"),
-            "scheduled": _object(aggregate.scheduled_maintenance, "scheduled_maintenance"),
-        }
-    )
-    _replace_outbox_origin(uow, "important", aggregate.outbox)
-    if aggregate.zabbix_alerts:
-        uow.node_status_cache.put(ZABBIX_ALERTS_KEY, _object(aggregate.zabbix_alerts, ZABBIX_ALERTS_KEY))
-    else:
-        uow.node_status_cache.remove(ZABBIX_ALERTS_KEY)
 
 
 def _outbox_for_origin(raw: dict[str, Any], origin: str) -> dict[str, dict[str, Any]]:
@@ -182,7 +209,7 @@ def _outbox_for_origin(raw: dict[str, Any], origin: str) -> dict[str, dict[str, 
     return normalize_outbox(result)
 
 
-def _replace_outbox_origin(uow: JsonUnitOfWork, origin: str, raw: Any) -> None:
+def _replace_outbox_origin(uow: UnitOfWork, origin: str, raw: Any) -> None:
     events = normalize_outbox(raw)
     if not isinstance(raw, dict) or set(events) != set(raw):
         raise SchemaError(f"{origin} outbox update contains invalid events")

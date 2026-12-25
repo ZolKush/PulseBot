@@ -50,7 +50,7 @@ def main() -> None:
         # safely delegate here without creating an internal import cycle.
         from .bot.application import run_application
 
-        run_application(instance_lock=lock)
+        run_application()
     finally:
         lock.release()
 

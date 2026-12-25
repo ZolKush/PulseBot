@@ -9,21 +9,19 @@ from typing import Any
 from telegram.error import NetworkError, RetryAfter
 
 from ..config import logger
-from ..storage import mutate_outbox_event
-from .outbox_state import DEAD_LETTER_STATUS, recipient_mutation, should_dead_letter
+from .outbox_state import DEAD_LETTER_STATUS, recipient_state, should_dead_letter
 from .telegram_rate import extend_flood_gate, retry_after_seconds
 
 
 async def complete_review_registration(
     bot: Any,
     *,
-    source: str,
     event_id: str,
     event: dict[str, Any],
     uid: int,
     state: dict[str, Any],
     attempts: int,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """Register persisted Telegram coordinates without sending the card again."""
 
     completion = event.get("completion")
@@ -33,15 +31,11 @@ async def complete_review_registration(
     except (TypeError, ValueError, OverflowError):
         chat_id = message_id = 0
     if not isinstance(completion, dict) or completion.get("type") != "review_card" or not chat_id or message_id <= 0:
-        return await mutate_outbox_event(
-            source,
-            event_id,
-            recipient_mutation(
-                uid,
-                status=DEAD_LETTER_STATUS,
-                attempts=attempts,
-                error="review delivery has no durable Telegram coordinates",
-            ),
+        return recipient_state(
+            state,
+            status=DEAD_LETTER_STATUS,
+            attempts=attempts,
+            error="review delivery has no durable Telegram coordinates",
         )
 
     try:
@@ -67,25 +61,17 @@ async def complete_review_registration(
         error = exc.__class__.__name__
         logger.exception("Could not register delivered review card event=%s recipient=%s", event_id, uid)
     else:
-        return await mutate_outbox_event(
-            source,
-            event_id,
-            recipient_mutation(uid, status="delivered", attempts=attempts),
-        )
+        return recipient_state(state, status="delivered", attempts=attempts)
 
     dead_letter = should_dead_letter(event, attempts=attempts, now=datetime.now(timezone.utc), state=state)
-    return await mutate_outbox_event(
-        source,
-        event_id,
-        recipient_mutation(
-            uid,
-            status=DEAD_LETTER_STATUS if dead_letter else "delivered_pending_registration",
-            attempts=attempts,
-            error=error,
-            retry_after=delay,
-            chat_id=chat_id,
-            message_id=message_id,
-        ),
+    return recipient_state(
+        state,
+        status=DEAD_LETTER_STATUS if dead_letter else "delivered_pending_registration",
+        attempts=attempts,
+        error=error,
+        retry_after=delay,
+        chat_id=chat_id,
+        message_id=message_id,
     )
 
 

@@ -5,6 +5,8 @@ from typing import Any
 
 from telegram.ext import ContextTypes
 
+from ..bot.ui import context_data
+
 ADMINISTRATION_INPUT = 81
 ADMINISTRATION_CONFIRM = 82
 
@@ -14,9 +16,7 @@ _CTX_PENDING = "pending"
 
 
 def flow_state(context: ContextTypes.DEFAULT_TYPE) -> dict[str, Any]:
-    user_data = context.user_data
-    if user_data is None:
-        raise RuntimeError("Telegram user_data is unavailable")
+    user_data = context_data(context)
     value = user_data.get(_CTX_KEY)
     if not isinstance(value, dict):
         value = {}

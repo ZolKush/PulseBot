@@ -53,7 +53,7 @@ async def trial_request_start_cb(update: Update, context: ContextTypes.DEFAULT_T
         int(item.get("user_id", 0) or 0) == user_id
         and item.get("kind") == "trial"
         and item.get("status") in state.ACTIVE_REQUEST_STATUSES
-        for item in service_requests_snapshot().values()
+        for item in service_requests_snapshot(user_id=user_id).values()
     ):
         await query.edit_message_text("Заявка на тестовый доступ уже ожидает решения.")
         return ConversationHandler.END

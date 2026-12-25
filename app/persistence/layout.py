@@ -12,7 +12,6 @@ from .errors import SchemaError
 
 LAYOUT_SCHEMA_VERSION = 1
 STORE_SCHEMA_VERSION = 1
-TRANSACTION_SCHEMA_VERSION = 1
 
 LAYOUT_FILE = "storage_layout.json"
 TRANSACTIONS_DIR = ".transactions"
@@ -135,7 +134,6 @@ __all__ = [
     "STORE_SCHEMA_VERSION",
     "STORE_SPECS",
     "TRANSACTIONS_DIR",
-    "TRANSACTION_SCHEMA_VERSION",
     "ZABBIX_ALERTS_KEY",
     "ZABBIX_ALERTS_STORE",
     "StoreSpec",

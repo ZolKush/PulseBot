@@ -14,7 +14,7 @@ from .access import owner
 from .account_state import RESERVED_USERNAME, availability, managed, previously_issued
 from .client import PanelError
 from .migration import BindingConflict, Preview, render_report
-from .queue import OPERATION, enqueue_manual, pending_requests, save_operation, username_in_use
+from .queue import OPERATION, PENDING, enqueue_manual, pending_requests, save_operation, username_in_use
 from .runtime import Integration
 from .usernames import check_panel_username, validate_username
 
@@ -46,7 +46,7 @@ class Administration:
         owner(actor_id)
         profiles = authorized_users_snapshot()
         inspected = self._preview.panel_only if self._preview and self._preview.actor_id == actor_id else None
-        operations = pending_requests(service_requests_snapshot())
+        operations = pending_requests(service_requests_snapshot(status=PENDING))
         oldest = max(0, int(time.time() - operations[0][OPERATION]["created_at"])) if operations else 0
         return {
             **control,
@@ -152,7 +152,7 @@ class Administration:
             if not self.integration.enabled and self._preview and self._preview.actor_id == actor_id:
                 entries = self._preview.panel_only
         elif section == "queue":
-            entries = pending_requests(service_requests_snapshot())
+            entries = pending_requests(service_requests_snapshot(status=PENDING))
         elif section == "issues":
             entries = [
                 (uid, meta.get("remnawave_id"), meta["remnawave_issue"])

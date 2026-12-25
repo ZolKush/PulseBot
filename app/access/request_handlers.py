@@ -16,7 +16,7 @@ from ..bot.guards import (
     require_private,
 )
 from ..config import TZ, logger
-from ..messaging.outbox import message_payload
+from ..messaging.payloads import message_payload
 from ..messaging.review_sync import review_completion, sync_access_review_messages
 from ..remnawave.client import PanelClient
 from ..remnawave.usernames import USERNAME_FORMAT, USERNAME_TAKEN

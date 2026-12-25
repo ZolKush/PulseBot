@@ -5,18 +5,19 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes, ConversationHandler
 
 from ...bot.guards import require_admin
 from ...messaging.message_cleanup import record_navigation_result
+from ...messaging.outbox_state import delivery_coordinates
 from ...messaging.review_navigation import retire_review_card_message
 from ...messaging.review_sync import (
     sync_service_review_messages,
     sync_service_review_messages_for_user,
 )
 from ...runtime.logging import logger
-from ...storage import service_requests_snapshot, update_user_data
+from ...storage import get_service_request_copy, update_user_data
 from ...users.staff import is_owner_meta
 from ..policy import DEFAULT_TRIAL_DURATION_HOURS
 from . import state
@@ -41,16 +42,6 @@ def _prepare_connection_input(
     data[state.CTX_REQUEST_ID] = request_id
 
 
-def _query_coordinates(query: Any) -> tuple[int, int] | None:
-    message = getattr(query, "message", None)
-    try:
-        chat_id = int(getattr(message, "chat_id", 0) or getattr(getattr(message, "chat", None), "id", 0) or 0)
-        message_id = int(getattr(message, "message_id", 0) or 0)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return (chat_id, message_id) if chat_id and message_id > 0 else None
-
-
 async def _sync_request_cards(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -59,7 +50,7 @@ async def _sync_request_cards(
     *,
     keep_input_prompt: bool = False,
 ) -> None:
-    coordinates = _query_coordinates(query) if keep_input_prompt else None
+    coordinates = delivery_coordinates(query.message) if keep_input_prompt else None
     if keep_input_prompt:
         try:
             # The original review card has become an input prompt. Forget its
@@ -78,7 +69,7 @@ async def _sync_request_cards(
         return
     try:
         excluded = {coordinates} if coordinates else ()
-        request = service_requests_snapshot().get(str(request_id))
+        request = get_service_request_copy(request_id)
         user_id = int(request.get("user_id", 0) or 0) if isinstance(request, dict) else 0
         if user_id:
             await sync_service_review_messages_for_user(bot, user_id, exclude=excluded)
@@ -161,50 +152,10 @@ async def product_request_action_cb(
     await query.answer()
 
     if action == "approve" and is_owner_meta(actor):
-        await query.edit_message_text(
-            "🧪 Выберите срок тестового доступа. Стандартный срок для сотрудников — 24 часа.",
-            reply_markup=InlineKeyboardMarkup(
-                [
-                    [
-                        InlineKeyboardButton(
-                            "✅ 24 часа",
-                            callback_data=f"product:req:approve24:{request_id}",
-                        )
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "⏱ Другой срок",
-                            callback_data=f"product:req:custom:{request_id}",
-                        )
-                    ],
-                    [
-                        InlineKeyboardButton(
-                            "⬅️ К заявке",
-                            callback_data=f"product:req:view:{request_id}",
-                        )
-                    ],
-                ]
-            ),
-        )
-        # The chooser is still synchronized as a review card, but it is also a
-        # transient inline panel that must be removed after a restart.
-        await record_navigation_result(update, True)
-        return ConversationHandler.END
+        return await _choose_trial_duration(update, query, request_id)
 
     if action == "custom":
-        if not is_owner_meta(actor):
-            await query.edit_message_text("Изменять срок теста может только руководитель сервиса.")
-            return ConversationHandler.END
-        state.clear_request_context(context)
-        data = state.context_data(context)
-        data[state.CTX_ACTION] = "trial_duration"
-        data[state.CTX_REQUEST_ID] = request_id
-        await query.edit_message_text(
-            "Введите длительность теста целым числом часов (от 1 до 8760).",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Отмена", callback_data="product:cancel")]]),
-        )
-        await _sync_request_cards(update, context, query, request_id, keep_input_prompt=True)
-        return state.PRODUCT_INPUT
+        return await _request_trial_duration(update, context, query, actor, request_id)
 
     if action in {"approve", "approve24"}:
         return await _approve_trial_for_duration(
@@ -217,11 +168,7 @@ async def product_request_action_cb(
 
     if action == "requisites":
         outcome, _request = await update_user_data(
-            lambda config: send_requisites(
-                config,
-                request_id=request_id,
-                actor=actor,
-            )
+            lambda config: send_requisites(config, request_id=request_id, actor=actor)
         )
         messages = {
             "sent": "Реквизиты поставлены в очередь отправки пользователю.",
@@ -234,51 +181,89 @@ async def product_request_action_cb(
             "admin_required": "Недостаточно прав.",
             "panel_unavailable": "Выдача новых реквизитов временно недоступна.",
         }
-        await query.edit_message_text(messages[outcome])
-        await _sync_request_cards(update, context, query, request_id)
-        return ConversationHandler.END
-
-    if action == "reject":
-        outcome = await update_user_data(
-            lambda config: reject_request(
-                config,
-                request_id=request_id,
-                actor=actor,
-            )
-        )
-        await query.edit_message_text(
-            {
-                "rejected": "Заявка отклонена.",
-                "owner_only": ("Платёжное решение может принять только руководитель сервиса."),
-                "admin_required": "Недостаточно прав.",
-                "claimed": "Заявку уже обрабатывает другой сотрудник.",
-                "stale": "Заявка уже обработана.",
-            }[outcome]
-        )
-        await _sync_request_cards(update, context, query, request_id)
-        return ConversationHandler.END
-
-    if not is_owner_meta(actor):
+        text = messages[outcome]
+    elif action == "reject":
+        outcome = await update_user_data(lambda config: reject_request(config, request_id=request_id, actor=actor))
+        text = {
+            "rejected": "Заявка отклонена.",
+            "owner_only": ("Платёжное решение может принять только руководитель сервиса."),
+            "admin_required": "Недостаточно прав.",
+            "claimed": "Заявку уже обрабатывает другой сотрудник.",
+            "stale": "Заявка уже обработана.",
+        }[outcome]
+    elif not is_owner_meta(actor):
         await query.edit_message_text("Подтверждать оплату может только руководитель сервиса.")
         return ConversationHandler.END
 
-    if action == "notfound":
+    elif action == "notfound":
         outcome = await update_user_data(
-            lambda config: reset_unconfirmed_payment(
-                config,
-                request_id=request_id,
-                actor=actor,
-            )
+            lambda config: reset_unconfirmed_payment(config, request_id=request_id, actor=actor)
         )
         text = {
             "reset": "Пользователь уведомлён.",
             "owner_only": "Действие доступно только руководителю сервиса.",
             "stale": "Заявка уже обработана.",
         }[outcome]
-        await query.edit_message_text(text)
-        await _sync_request_cards(update, context, query, request_id)
-        return ConversationHandler.END
+    else:
+        return await _confirm_request_payment(update, context, query, actor, request_id)
+    await query.edit_message_text(text)
+    await _sync_request_cards(update, context, query, request_id)
+    return ConversationHandler.END
 
+
+async def _choose_trial_duration(update: Update, query: CallbackQuery, request_id: int) -> int:
+    await query.edit_message_text(
+        "🧪 Выберите срок тестового доступа. Стандартный срок для сотрудников — 24 часа.",
+        reply_markup=InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "✅ 24 часа",
+                        callback_data=f"product:req:approve24:{request_id}",
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "⏱ Другой срок",
+                        callback_data=f"product:req:custom:{request_id}",
+                    )
+                ],
+                [
+                    InlineKeyboardButton(
+                        "⬅️ К заявке",
+                        callback_data=f"product:req:view:{request_id}",
+                    )
+                ],
+            ]
+        ),
+    )
+    # The chooser is still synchronized as a review card, but it is also a
+    # transient inline panel that must be removed after a restart.
+    await record_navigation_result(update, True)
+    return ConversationHandler.END
+
+
+async def _request_trial_duration(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, query: CallbackQuery, actor: dict[str, Any], request_id: int
+) -> int:
+    if not is_owner_meta(actor):
+        await query.edit_message_text("Изменять срок теста может только руководитель сервиса.")
+        return ConversationHandler.END
+    state.clear_request_context(context)
+    data = state.context_data(context)
+    data[state.CTX_ACTION] = "trial_duration"
+    data[state.CTX_REQUEST_ID] = request_id
+    await query.edit_message_text(
+        "Введите длительность теста целым числом часов (от 1 до 8760).",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Отмена", callback_data="product:cancel")]]),
+    )
+    await _sync_request_cards(update, context, query, request_id, keep_input_prompt=True)
+    return state.PRODUCT_INPUT
+
+
+async def _confirm_request_payment(
+    update: Update, context: ContextTypes.DEFAULT_TYPE, query: CallbackQuery, actor: dict[str, Any], request_id: int
+) -> int:
     outcome, _request = await update_user_data(
         lambda config: confirm_payment(
             config,

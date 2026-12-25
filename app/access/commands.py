@@ -10,9 +10,6 @@ from telegram.ext import ContextTypes
 
 from ..bot.guards import (
     get_user_id,
-    get_user_meta,
-    is_authorized,
-    is_enabled,
     is_private,
     reply_disabled,
     reply_need_auth,
@@ -50,8 +47,8 @@ async def delete_sensitive_auth_message(update: Update) -> None:
 
 @require_private
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not is_authorized(update):
-        meta = get_user_meta(get_user_id(update) or 0)
+    meta = get_user_meta_copy(get_user_id(update) or 0)
+    if not meta or meta.get("access_state") != "approved":
         if meta and meta.get("access_state") == "blocked":
             await reply_disabled(update)
         else:
@@ -75,7 +72,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             else:
                 await reply_need_auth(update)
         return
-    if not is_enabled(update):
+    if not meta.get("enabled", True):
         await reply_disabled(update)
         return
     await show_main_menu(update)
@@ -187,7 +184,7 @@ async def cmd_owner(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 await message.reply_text(f"Слишком много попыток. Повторите через {remaining} сек.")
             return
         user_id = get_user_id(update)
-        current = get_user_meta(user_id or 0) if user_id is not None else None
+        current = get_user_meta_copy(user_id or 0) if user_id is not None else None
         if (
             user_id is None
             or not current
