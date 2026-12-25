@@ -1,15 +1,21 @@
-"""Persistence helpers for Telegram review-card message references."""
+"""Persist and retire Telegram review cards by message coordinates."""
 
 from __future__ import annotations
 
-import copy
+from collections.abc import Iterator
+from dataclasses import dataclass
 from typing import Any
 
-from ..storage import UserData, update_user_data
-from .outbox_state import delivery_coordinates
+from ..storage import UserData, get_outbox_delivery, update_review_message, update_user_data
+from ..users.staff import is_active_admin_meta, is_owner_meta
+from .outbox_state import delivery_coordinates, recipient_state
 
 REVIEW_COMPLETION_TYPE = "review_card"
-ReviewDelivery = tuple[str, int, int, int, bool]
+OWNER_NOTICES = frozenset({"payment_reported", "renewal_payment_reported"})
+
+
+def can_review(meta: dict[str, Any] | None, *, owner_only: bool) -> bool:
+    return is_active_admin_meta(meta) and (not owner_only or is_owner_meta(meta))
 
 
 def review_completion(*, scope: str, target_id: int, generation: str) -> dict[str, Any]:
@@ -23,42 +29,97 @@ def review_completion(*, scope: str, target_id: int, generation: str) -> dict[st
     }
 
 
-def _append_reference(
-    refs: dict[str, Any],
-    *,
-    admin_id: int,
-    chat_id: int,
-    message_id: int,
-    generation: str,
-) -> None:
-    admin_refs = refs.get(str(admin_id))
-    if not isinstance(admin_refs, list):
-        admin_refs = [admin_refs] if isinstance(admin_refs, dict) else []
-    admin_refs = [
-        ref
-        for ref in admin_refs
-        if not (
-            isinstance(ref, dict)
-            and int(ref.get("chat_id", 0) or 0) == chat_id
-            and int(ref.get("message_id", 0) or 0) == message_id
+@dataclass(frozen=True, slots=True)
+class PendingReview:
+    event_id: str
+    event: dict[str, Any]
+    state: dict[str, Any]
+
+    def current(self, admin_id: int) -> bool:
+        return get_outbox_delivery("user", self.event_id, admin_id) == (self.event, self.state)
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewRef:
+    scope: str
+    target_id: int
+    admin_id: int
+    chat_id: int
+    message_id: int
+    generation: str
+    owner_only: bool
+
+    def matches(self, raw: dict[str, Any]) -> bool:
+        return (
+            delivery_coordinates(raw) == (self.chat_id, self.message_id)
+            and str(raw.get("generation") or "") == self.generation
+            and bool(raw.get("owner_only")) == self.owner_only
         )
+
+    def attached_to(self, record: dict[str, Any]) -> bool:
+        field = "access_requested_at" if self.scope == "access" else "created_at"
+        if self.generation and self.generation != str(record.get(field) or ""):
+            return False
+        return any(self.matches(raw) for raw in _refs(record, self.admin_id))
+
+
+def _refs(record: dict[str, Any], admin_id: int) -> list[dict[str, Any]]:
+    refs = record.get("review_messages")
+    raw = refs.get(str(admin_id)) if isinstance(refs, dict) else None
+    # v1 stored one reference per staff member.
+    return [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+
+
+def review_references(scope: str, target_id: int, record: dict[str, Any]) -> Iterator[ReviewRef]:
+    refs = record.get("review_messages")
+    if not isinstance(refs, dict):
+        return
+    for key in refs:
+        try:
+            admin_id = int(key)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        for raw in _refs(record, admin_id):
+            if admin_id > 0 and isinstance(raw, dict) and (coords := delivery_coordinates(raw)):
+                yield ReviewRef(
+                    scope,
+                    target_id,
+                    admin_id,
+                    *coords,
+                    str(raw.get("generation") or ""),
+                    bool(raw.get("owner_only")),
+                )
+
+
+def _record_for(data: UserData, scope: str, key: str) -> dict[str, Any] | None:
+    records = data.authorized_users if scope == "access" else data.service_requests
+    return records.get(key)
+
+
+def _forget(
+    record: dict[str, Any], admin_id: int, chat_id: int, message_id: int, only: ReviewRef | None = None
+) -> bool:
+    refs = _refs(record, admin_id)
+    remaining = [
+        raw for raw in refs if delivery_coordinates(raw) != (chat_id, message_id) or (only and not only.matches(raw))
     ]
-    refs[str(admin_id)] = [
-        *admin_refs,
-        {
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "generation": generation,
-        },
-    ][-20:]
+    if len(refs) == len(remaining):
+        return False
+    if remaining:
+        record["review_messages"][str(admin_id)] = remaining
+    else:
+        record["review_messages"].pop(str(admin_id))
+    return True
 
 
 async def register_review_reference(
     completion: object,
     recipient_id: int,
     message: Any,
-) -> ReviewDelivery | None:
-    """Persist one delivered card and return the validated delivery descriptor."""
+    *,
+    pending: PendingReview | None = None,
+) -> tuple[ReviewRef, bool] | None:
+    """Only attach a delivered card while its recipient, event and generation remain valid."""
 
     if not isinstance(completion, dict) or completion.get("type") != REVIEW_COMPLETION_TYPE:
         return None
@@ -71,116 +132,51 @@ async def register_review_reference(
     coordinates = delivery_coordinates(message, recipient_id)
     if scope not in {"access", "service"} or target_id <= 0 or not generation or not coordinates:
         return None
-    chat_id, message_id = coordinates
+    owner_only = pending is not None and pending.event["kind"] in OWNER_NOTICES
+    ref = ReviewRef(scope, target_id, recipient_id, *coordinates, generation, owner_only)
 
-    def _record(data: UserData) -> bool:
-        if scope == "access":
-            current = data.authorized_users.get(str(target_id))
-            if not isinstance(current, dict) or str(current.get("access_requested_at") or "") != generation:
-                return False
-            updated = dict(current)
-            raw_refs = updated.get("review_messages")
-            refs: dict[str, Any] = copy.deepcopy(raw_refs) if isinstance(raw_refs, dict) else {}
-            _append_reference(
-                refs,
-                admin_id=recipient_id,
-                chat_id=chat_id,
-                message_id=message_id,
-                generation=generation,
-            )
-            updated["review_messages"] = refs
-            data.authorized_users[str(target_id)] = UserData._normalize_user(updated)
-            return True
-
-        request = data.service_requests.get(str(target_id))
-        if not isinstance(request, dict) or str(request.get("created_at") or "") != generation:
+    def register(data: UserData) -> bool | None:
+        if pending and not pending.current(recipient_id):
+            return None
+        current = _record_for(data, scope, str(target_id))
+        if not can_review(data.authorized_users.get(str(recipient_id)), owner_only=owner_only):
+            if current is not None:
+                _forget(current, recipient_id, *coordinates, only=ref)
+            return None
+        field = "access_requested_at" if scope == "access" else "created_at"
+        if current is None or str(current.get(field) or "") != generation:
             return False
-        updated_request = dict(request)
-        raw_refs = updated_request.get("review_messages")
-        refs = copy.deepcopy(raw_refs) if isinstance(raw_refs, dict) else {}
-        _append_reference(
-            refs,
-            admin_id=recipient_id,
-            chat_id=chat_id,
-            message_id=message_id,
-            generation=generation,
-        )
-        updated_request["review_messages"] = refs
-        data.service_requests[str(target_id)] = updated_request
+        refs = _refs(current, recipient_id)
+        if any(ref.matches(raw) for raw in refs):
+            return True
+        kept = [raw for raw in refs if delivery_coordinates(raw) != coordinates]
+        entry: dict[str, Any] = {"chat_id": ref.chat_id, "message_id": ref.message_id, "generation": generation}
+        if owner_only:
+            entry["owner_only"] = True
+        if not isinstance(current.get("review_messages"), dict):
+            current["review_messages"] = {}
+        current["review_messages"][str(recipient_id)] = [*kept[-19:], entry]
         return True
 
-    registered = await update_user_data(_record)
-    return scope, target_id, chat_id, message_id, registered
+    registered = await update_user_data(register)
+    return (ref, registered) if registered is not None else None
 
 
-def _without_reference(raw_refs: object, *, chat_id: int, message_id: int) -> tuple[list[Any], bool]:
-    refs = raw_refs if isinstance(raw_refs, list) else [raw_refs]
-    remaining = [
-        ref
-        for ref in refs
-        if not (
-            isinstance(ref, dict)
-            and int(ref.get("chat_id", 0) or 0) == chat_id
-            and int(ref.get("message_id", 0) or 0) == message_id
-        )
-    ]
-    return remaining, len(remaining) != len(refs)
-
-
-async def remove_review_reference(
-    *,
-    scope: str,
-    target_id: int,
-    admin_id: int,
-    chat_id: int,
-    message_id: int,
-) -> None:
-    """Forget a Telegram card only when the stored coordinates still match."""
-
-    def _remove(data: UserData) -> None:
-        if scope == "access":
-            current = data.authorized_users.get(str(target_id))
-            if not isinstance(current, dict):
-                return
-            updated = dict(current)
-            raw_refs = updated.get("review_messages")
-            refs: dict[str, Any] = dict(raw_refs) if isinstance(raw_refs, dict) else {}
-            remaining, changed = _without_reference(
-                refs.get(str(admin_id)),
-                chat_id=chat_id,
-                message_id=message_id,
-            )
-            if not changed:
-                return
-            if remaining:
-                refs[str(admin_id)] = remaining
-            else:
-                refs.pop(str(admin_id), None)
-            updated["review_messages"] = refs
-            data.authorized_users[str(target_id)] = UserData._normalize_user(updated)
-            return
-
-        request = data.service_requests.get(str(target_id))
-        if not isinstance(request, dict):
-            return
-        updated_request = dict(request)
-        raw_refs = updated_request.get("review_messages")
-        refs = dict(raw_refs) if isinstance(raw_refs, dict) else {}
-        remaining, changed = _without_reference(
-            refs.get(str(admin_id)),
-            chat_id=chat_id,
-            message_id=message_id,
-        )
-        if not changed:
-            return
-        if remaining:
-            refs[str(admin_id)] = remaining
-        else:
-            refs.pop(str(admin_id), None)
-        updated_request["review_messages"] = refs
-        data.service_requests[str(target_id)] = updated_request
-
-    await update_user_data(_remove)
+def _finish_pending(data: UserData, key: str, admin_id: int, chat_id: int, message_id: int) -> bool:
+    event = data.outbox.get(key)
+    if not event or event["completion"].get("type") != REVIEW_COMPLETION_TYPE:
+        return False
+    recipients = event["recipients"]
+    state = recipients.get(str(admin_id))
+    if not state or state["status"] not in {"delivered_pending_registration", "dead_letter"}:
+        return False
+    if (state["delivered_chat_id"], state["delivered_message_id"]) != (chat_id, message_id):
+        return False
+    # Telegram already accepted the message. Navigation only cancels its pending edit.
+    recipients[str(admin_id)] = recipient_state(state, status="delivered", attempts=state["attempts"])
+    if all(item["status"] in {"delivered", "terminal"} for item in recipients.values()):
+        del data.outbox[key]
+    return True
 
 
 async def remove_review_references_for_message(
@@ -188,61 +184,24 @@ async def remove_review_references_for_message(
     admin_id: int,
     chat_id: int,
     message_id: int,
+    only: ReviewRef | None = None,
 ) -> int:
-    """Forget every review reference when its Telegram message becomes another screen."""
+    """Retire all links on navigation, or only the specified failed edit."""
 
     if admin_id <= 0 or not chat_id or message_id <= 0:
         return 0
 
-    def _remove(data: UserData) -> int:
+    def remove(data: UserData, targets: frozenset[tuple[str, str]]) -> int:
         removed = 0
-        admin_key = str(admin_id)
-        for user_key, current in list(data.authorized_users.items()):
-            if not isinstance(current, dict):
+        for scope, key in targets:
+            if only and (scope, key) != (only.scope, str(only.target_id)):
                 continue
-            raw_refs = current.get("review_messages")
-            refs: dict[str, Any] = copy.deepcopy(raw_refs) if isinstance(raw_refs, dict) else {}
-            remaining, changed = _without_reference(
-                refs.get(admin_key),
-                chat_id=chat_id,
-                message_id=message_id,
-            )
-            if not changed:
+            if scope == "outbox":
+                removed += _finish_pending(data, key, admin_id, chat_id, message_id)
                 continue
-            removed += 1
-            if remaining:
-                refs[admin_key] = remaining
-            else:
-                refs.pop(admin_key, None)
-            data.authorized_users[user_key] = UserData._normalize_user({**current, "review_messages": refs})
-
-        for request_key, request in list(data.service_requests.items()):
-            if not isinstance(request, dict):
-                continue
-            raw_refs = request.get("review_messages")
-            refs = copy.deepcopy(raw_refs) if isinstance(raw_refs, dict) else {}
-            remaining, changed = _without_reference(
-                refs.get(admin_key),
-                chat_id=chat_id,
-                message_id=message_id,
-            )
-            if not changed:
-                continue
-            removed += 1
-            if remaining:
-                refs[admin_key] = remaining
-            else:
-                refs.pop(admin_key, None)
-            data.service_requests[request_key] = {**request, "review_messages": refs}
+            record = _record_for(data, scope, key)
+            if record:
+                removed += _forget(record, admin_id, chat_id, message_id, only)
         return removed
 
-    return await update_user_data(_remove)
-
-
-__all__ = [
-    "REVIEW_COMPLETION_TYPE",
-    "register_review_reference",
-    "remove_review_reference",
-    "remove_review_references_for_message",
-    "review_completion",
-]
+    return await update_review_message(admin_id, chat_id, message_id, remove)

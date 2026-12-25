@@ -21,8 +21,12 @@ def parse_time(value: object) -> datetime:
 
 def delivery_coordinates(message: Any, recipient_id: int = 0) -> tuple[int, int] | None:
     try:
-        message_id = int(getattr(message, "message_id", 0) or 0)
-        chat_id = int(getattr(message, "chat_id", 0) or 0)
+        if isinstance(message, dict):
+            message_id = int(message.get("message_id") or 0)
+            chat_id = int(message.get("chat_id") or 0)
+        else:
+            message_id = int(getattr(message, "message_id", 0) or 0)
+            chat_id = int(getattr(message, "chat_id", 0) or 0)
         if not chat_id:
             chat_id = int(getattr(getattr(message, "chat", None), "id", 0) or recipient_id)
     except (TypeError, ValueError, OverflowError):

@@ -34,21 +34,29 @@ class _PanelEdits:
 _panels: WeakValueDictionary[tuple[int, int], _PanelEdits] = WeakValueDictionary()
 
 
-async def _problems_for_host(client: ZabbixClient, hosts: tuple[Host, ...], host_id: str) -> tuple[Problem, ...]:
-    problems = await client.problems(hosts, staff=True)
+async def _problems_for_host(
+    client: ZabbixClient, hosts: tuple[Host, ...], host_id: str, *, comments: bool = False
+) -> tuple[Problem, ...]:
+    problems = await client.problems(hosts, staff=True, comments=comments)
     return tuple(issue for issue in problems if issue.host_id == host_id)
 
 
 async def _load_screen(
-    client: ZabbixClient, view: str, page: int, host_id: str, staff: bool, *, category: str = ""
+    client: ZabbixClient,
+    hosts: tuple[Host, ...],
+    view: str,
+    page: int,
+    host_id: str,
+    staff: bool,
+    *,
+    category: str = "",
 ) -> Screen:
-    hosts = await client.hosts()
     if not hosts:
         return notice(UNAVAILABLE, "menu:status")
     if view == "hosts":
         return host_list(hosts, await client.problems(hosts, staff=True), page)
     if view == "issues":
-        return problem_list(hosts, await client.problems(hosts, staff=staff), page, staff=staff)
+        return problem_list(hosts, await client.problems(hosts, staff=staff, comments=staff), page, staff=staff)
 
     index = next((i for i, host in enumerate(hosts) if host.id == host_id), None)
     if index is None:
@@ -57,7 +65,8 @@ async def _load_screen(
     if view == "metrics":
         return metric_list(host, await client.metrics(host.id), page, category=category)
     if view == "hostissues":
-        return problem_list((host,), await _problems_for_host(client, hosts, host.id), page, staff=True, host=host)
+        issues = await _problems_for_host(client, hosts, host.id, comments=True)
+        return problem_list((host,), issues, page, staff=True, host=host)
     metrics, problems = await asyncio.gather(
         client.metrics(host.id), _problems_for_host(client, hosts, host.id), return_exceptions=True
     )
@@ -80,6 +89,8 @@ async def _show(
     selection = panel.latest
     if query:
         await query.answer()
+    if selection != panel.latest:
+        return
 
     staff = is_admin(update)
     if view != "issues" and not staff:
@@ -87,7 +98,10 @@ async def _show(
     screen: Screen
     try:
         async with ZabbixClient(ZABBIX_API_URL, ZABBIX_API_TOKEN) as client:
-            screen = await _load_screen(client, view, page, host_id, staff, category=category)
+            hosts = await client.hosts()
+            if selection != panel.latest:
+                return
+            screen = await _load_screen(client, hosts, view, page, host_id, staff, category=category)
     except ZabbixError as error:
         logger.warning("Zabbix status request failed: %s", error, extra={"action": "zabbix_status_failed"})
         retry = "menu:status"

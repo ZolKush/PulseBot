@@ -5,16 +5,51 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import Counter
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass
 from typing import Any
 
 from ..persistence.remnawave import RemnaWaveStore
 from ..runtime.logging import logger
-from ..storage import UserData, authorized_users_snapshot, update_user_data
+from ..storage import UserData, authorized_users_snapshot, get_user_meta_copy, update_user_data
 from ..subscriptions.requests.operations import owner_meta_from_config, queue_message
 from .access import owner
 from .account_state import availability, cache_of, managed, previously_issued, project, same_panel_account
-from .client import PanelClient, PanelError
+from .client import MAX_CONNECTIONS, PanelClient, PanelError
 from .models import PanelUser, short_id_from_url
+
+
+async def _read_parallel(ids: Collection[int], read: Callable[[int], Awaitable[None]]) -> None:
+    """Keep up to four reads busy, draining the in-flight work on the first failure."""
+    pending = iter(ids)
+    stopped = False
+
+    async def consume() -> None:
+        nonlocal stopped
+        while not stopped and (remote_id := next(pending, None)) is not None:
+            try:
+                await read(remote_id)
+            except BaseException:
+                stopped = True
+                raise
+
+    workers = (consume() for _ in range(min(MAX_CONNECTIONS, len(ids))))
+    for result in await asyncio.gather(*workers, return_exceptions=True):
+        if isinstance(result, BaseException):
+            raise result
+
+
+def _bindings() -> dict[int, str]:
+    users = authorized_users_snapshot(fields=("remnawave_id",))
+    return {int(meta["remnawave_id"]): key for key, meta in users.items() if managed(meta)}
+
+
+@dataclass(frozen=True)
+class _WebhookRead:
+    user: PanelUser | None
+    previous_cache: dict[str, Any] | None = None
+    issue: str | None = None
+    count: int = 0
 
 
 class Synchronizer:
@@ -24,6 +59,7 @@ class Synchronizer:
         self.lock = asyncio.Lock()
         self.unlinked: dict[int, str] = {}
         self.connected = False
+        self.full_pending = False
         self.recheck_at = 0.0
         self.failures = 0
         self.errors = 0
@@ -44,18 +80,19 @@ class Synchronizer:
         started = time.monotonic()
         await self.store.record("sync_started", last_attempt=int(time.time()))
         logger.info("RemnaWave synchronization started", extra={"action": "remnawave_sync_started"})
-        local = authorized_users_snapshot()
+        linked = _bindings()
         try:
             inventory = {user.id: user for user in await self.client.list_users()}
-            linked = {int(meta["remnawave_id"]) for meta in local.values() if managed(meta)}
+
             # A complete keyset scan is necessary but can race inserts, changes and
             # removals. A per-id, authenticated 404 confirms a missing account.
-            unresolved = linked - inventory.keys()
-            for user_id in unresolved:
+            async def resolve(user_id: int) -> None:
                 user = await self.client.get_user(user_id)
                 if user is not None:
                     inventory[user_id] = user
-            counts = await self._counts(linked & inventory.keys())
+
+            await _read_parallel(linked.keys() - inventory.keys(), resolve)
+            counts = await self._counts(linked.keys() & inventory.keys())
         except PanelError as error:
             await self.failed(error)
             raise
@@ -77,7 +114,7 @@ class Synchronizer:
             for key, meta in config.authorized_users.items():
                 if managed(meta):
                     remote_id = int(meta["remnawave_id"])
-                    if remote_id not in linked:
+                    if linked.get(remote_id) != key:
                         continue
                     user = inventory.get(remote_id)
                     issue = self._linked_issue(int(key), meta, user, duplicates)
@@ -106,6 +143,7 @@ class Synchronizer:
             "sync_completed", amount=changes, last_success=int(time.time()), sync_duration_ms=duration
         )
         self.connected = True
+        self.full_pending = False
         self.failures = 0
         self.recheck_at = 0
         availability.checked_at = time.monotonic()
@@ -120,17 +158,12 @@ class Synchronizer:
         return changes
 
     async def _counts(self, user_ids: set[int]) -> dict[int, int]:
-        ids = sorted(user_ids)
-        counts = {}
-        for start in range(0, len(ids), 4):
-            batch = ids[start : start + 4]
-            values = await asyncio.gather(
-                *(self.client.count_devices(user_id) for user_id in batch), return_exceptions=True
-            )
-            for user_id, value in zip(batch, values, strict=True):
-                if isinstance(value, BaseException):
-                    raise value
-                counts[user_id] = value
+        counts: dict[int, int] = {}
+
+        async def read(user_id: int) -> None:
+            counts[user_id] = await self.client.count_devices(user_id)
+
+        await _read_parallel(sorted(user_ids), read)
         return counts
 
     def _linked_issue(
@@ -166,47 +199,76 @@ class Synchronizer:
                 reply_markup=[[{"text": "Расхождения", "callback_data": "rw:issues:0"}]],
             )
 
-    async def refresh_user(self, remote_id: int) -> None:
-        """A webhook supplies only the numeric id. All values come from REST."""
-        local = authorized_users_snapshot(remote_id=remote_id)
+    async def _read_webhook(self, remote_id: int, uid: str | None) -> _WebhookRead | None:
+        previous = get_user_meta_copy(int(uid)) if uid is not None else None
+        if uid is not None and (not previous or previous.get("remnawave_id") != remote_id):
+            return None
         user = await self.client.get_user(remote_id)
-        if not local:
-            if user is None:
+        if uid is None or previous is None:
+            return _WebhookRead(user)
+        duplicates: Counter[int] = Counter()
+        if user is not None and user.telegram_id == int(uid):
+            matches = await self.client.list_users(telegram_id=int(uid))
+            if not matches or (len(matches) == 1 and matches[0].id != remote_id):
+                # The account moved between the two REST reads. Retry with a fresh pair.
+                return None
+            duplicates[int(uid)] = len(matches)
+        issue = self._linked_issue(int(uid), previous, user, duplicates)
+        count = await self.client.count_devices(remote_id) if user is not None and not issue else 0
+        return _WebhookRead(user, cache_of(previous), issue, count)
+
+    async def webhook_batch(self) -> None:
+        """Publish successful REST reads together, leaving failed or rebound IDs pending."""
+        inbox = dict(await self.store.inbox())
+        if not inbox:
+            return
+        linked = _bindings()
+        results: dict[int, _WebhookRead] = {}
+
+        async def read(remote_id: int) -> None:
+            result = await self._read_webhook(remote_id, linked.get(remote_id))
+            if result is not None:
+                results[remote_id] = result
+
+        try:
+            await _read_parallel(inbox, read)
+        except PanelError as error:
+            await self.failed(error)
+        if not results:
+            return
+
+        def publish(config: UserData) -> tuple[list[tuple[int, int]], int]:
+            # Linked accounts only require point lookups. A previously unknown
+            # remote ID can have been adopted by any profile during the REST reads.
+            current = _bindings() if results.keys() - linked.keys() else {}
+            processed = []
+            issues = 0
+            for remote_id, result in results.items():
+                uid = linked.get(remote_id)
+                if uid is not None:
+                    meta = config.authorized_users.get(uid)
+                    if not meta or meta.get("remnawave_id") != remote_id:
+                        continue
+                    if cache_of(meta) != result.previous_cache:
+                        continue
+                    if not result.issue and result.user is not None:
+                        config.authorized_users[uid] = project(meta, result.user, result.count, self.client.source)
+                    elif self._set_issue(config, uid, meta, result.issue):
+                        issues += 1
+                elif remote_id in current:
+                    continue
+                processed.append((remote_id, inbox[remote_id]))
+            if issues:
+                self._notify_discrepancies(config, issues)
+            return processed, issues
+
+        processed, issues = await update_user_data(publish)
+        for remote_id, _ in processed:
+            user = results[remote_id].user
+            if remote_id in linked or user is None:
                 self.unlinked.pop(remote_id, None)
             else:
                 self.unlinked[remote_id] = user.username
-            return
-        self.unlinked.pop(remote_id, None)
-        uid, previous = next(iter(local.items()))
-        duplicates: Counter[int] = Counter()
-        if user is not None and user.telegram_id == int(uid):
-            duplicates[int(uid)] = len(await self.client.list_users(telegram_id=int(uid)))
-        issue = self._linked_issue(int(uid), previous, user, duplicates)
-        count = await self.client.count_devices(remote_id) if user is not None and not issue else 0
-
-        def publish(config: UserData) -> bool:
-            meta = config.authorized_users.get(uid)
-            if not meta or meta.get("remnawave_id") != remote_id:
-                return False
-            if not issue and user is not None:
-                config.authorized_users[uid] = project(meta, user, count, self.client.source)
-                return False
-            changed = self._set_issue(config, uid, meta, issue)
-            if changed:
-                self._notify_discrepancies(config, 1)
-            return changed
-
-        if await update_user_data(publish):
-            await self.store.record("webhook_discrepancy")
-
-    async def webhook_batch(self) -> None:
-        for remote_id, last_row in await self.store.inbox():
-            try:
-                await self.refresh_user(remote_id)
-            except PanelError as error:
-                await self.failed(error)
-                return
-            await self.store.mark_webhooks_handled(remote_id, last_row)
-
-    def ready_to_probe(self) -> bool:
-        return not self.connected and time.monotonic() >= self.recheck_at
+        if issues:
+            await self.store.record("webhook_discrepancy", amount=issues)
+        await self.store.mark_webhooks_handled(processed)

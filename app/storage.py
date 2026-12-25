@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import DATA_DIR
 from .persistence.aggregates import ImportantData, UpdateAborted, UserData
 from .persistence.captcha import CaptchaResult
+from .persistence.drafts import matching_records
 from .persistence.facade import StorageFacade, StorageNotInitializedError
 from .persistence.operations import (
     append_audit_entry,
@@ -58,6 +59,11 @@ async def captcha_cleanup() -> None:
     await _FACADE.captcha().cleanup()
 
 
+zabbix_alerts_snapshot = _FACADE.zabbix_alerts
+assigned_tickets = _FACADE.assigned_tickets
+lifecycle_candidates = _FACADE.lifecycle_candidates
+review_message_targets = _FACADE.review_message_targets
+update_review_message = _FACADE.update_review_message
 update_user_data = _FACADE.update_user_data
 update_important_data = _FACADE.update_important_data
 get_user_meta_copy = _FACADE.user_meta
@@ -69,7 +75,10 @@ get_user_audit_entries = _FACADE.user_audit_entries
 get_active_maintenance = _FACADE.active_maintenance
 get_scheduled_maintenance = _FACADE.scheduled_maintenance
 get_ticket_copy = _FACADE.ticket
-ticket_summaries_snapshot = _FACADE.ticket_summaries
+user_page = _FACADE.user_page
+request_page = _FACADE.request_page
+ticket_page = _FACADE.ticket_page
+ticket_quota_inputs = _FACADE.ticket_quota_inputs
 ticket_creations_snapshot = _FACADE.ticket_creations
 get_user_open_tickets = _FACADE.user_open_tickets
 get_admin_name_by_id = _FACADE.admin_name
@@ -85,6 +94,12 @@ mutate_outbox_event = _FACADE.mutate_outbox
 
 
 __all__ = [
+    "matching_records",
+    "zabbix_alerts_snapshot",
+    "assigned_tickets",
+    "lifecycle_candidates",
+    "review_message_targets",
+    "update_review_message",
     "CaptchaResult",
     "ImportantData",
     "StorageNotInitializedError",
@@ -102,7 +117,9 @@ __all__ = [
     "enqueue_user_outbox",
     "get_active_maintenance",
     "get_admin_name_by_id",
-    "ticket_summaries_snapshot",
+    "user_page",
+    "request_page",
+    "ticket_page",
     "get_captcha_status",
     "get_scheduled_maintenance",
     "get_ticket_copy",
@@ -124,6 +141,7 @@ __all__ = [
     "service_requests_snapshot",
     "suppress_user_outbox_recipient",
     "ticket_creations_snapshot",
+    "ticket_quota_inputs",
     "update_important_data",
     "update_user_data",
 ]

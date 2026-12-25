@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from typing import Any
 
 from telegram.ext import ContextTypes
 
@@ -10,9 +11,22 @@ from ..bot.guards import authorized_ids
 from ..config import ZABBIX_API_TOKEN, ZABBIX_API_URL, logger
 from ..constants import OUTBOX_KIND_SERVER_PROBLEM
 from ..messaging.payloads import message_payload
-from ..storage import ImportantData, enqueue_important_outbox, make_outbox_event, update_important_data
+from ..storage import (
+    ImportantData,
+    enqueue_important_outbox,
+    make_outbox_event,
+    update_important_data,
+    zabbix_alerts_snapshot,
+)
 from .status.views import problem_notice
 from .zabbix import Host, Problem, ZabbixClient, ZabbixError
+
+
+def _retained_ids(state: dict[str, Any], endpoint: str, open_ids: set[str]) -> set[str]:
+    prior = state.get("queued_event_ids")
+    if state.get("endpoint") != endpoint or not isinstance(prior, list):
+        return set()
+    return {event_id for event_id in prior if isinstance(event_id, str) and event_id in open_ids}
 
 
 def _queue_new_problems(
@@ -20,14 +34,9 @@ def _queue_new_problems(
     endpoint: str,
     hosts: tuple[Host, ...],
     problems: tuple[Problem, ...],
+    open_ids: set[str],
 ) -> None:
-    open_ids = {problem.event_id for problem in problems}
-    state = data.zabbix_alerts
-    prior_ids = state.get("queued_event_ids")
-    queued_ids = set()
-    if state.get("endpoint") == endpoint and isinstance(prior_ids, list):
-        queued_ids = {event_id for event_id in prior_ids if isinstance(event_id, str) and event_id in open_ids}
-
+    queued_ids = _retained_ids(data.zabbix_alerts, endpoint, open_ids)
     new_problems: dict[str, list[Problem]] = {}
     for problem in problems:
         if not problem.suppressed and problem.event_id not in queued_ids:
@@ -66,4 +75,12 @@ async def zabbix_problem_alerts_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     endpoint = hashlib.sha256(ZABBIX_API_URL.encode()).hexdigest()
-    await update_important_data(lambda data: _queue_new_problems(data, endpoint, hosts, problems))
+    state = zabbix_alerts_snapshot()
+    open_ids = {problem.event_id for problem in problems}
+    queued = _retained_ids(state, endpoint, open_ids)
+    if state == {"endpoint": endpoint, "queued_event_ids": sorted(queued)} and all(
+        problem.suppressed or problem.event_id in queued for problem in problems
+    ):
+        return
+    # Recheck the recorded IDs and staff in the transaction if anything changed.
+    await update_important_data(lambda data: _queue_new_problems(data, endpoint, hosts, problems, open_ids))

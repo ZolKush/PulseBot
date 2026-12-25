@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
 from ..config import SETTINGS
-from ..storage import UserData, append_audit_entry, next_service_request_id
+from ..storage import UserData, append_audit_entry, matching_records, next_service_request_id
 from ..subscriptions.requests import state
 from ..users.staff import is_billing_exempt_meta, staff_public_signature
 from .access import OwnerRequired, owner
@@ -116,15 +117,13 @@ def enqueue_manual(config: UserData, actor_id: int, uid: int, end: datetime, sou
     return key
 
 
-def pending_requests(requests: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    pending = [
-        row for row in requests.values() if row.get("status") == PENDING and isinstance(row.get(OPERATION), dict)
-    ]
+def pending_requests(requests: Mapping[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    pending = [row for _, row in matching_records(requests, "status", PENDING) if isinstance(row.get(OPERATION), dict)]
     return sorted(pending, key=lambda row: (row[OPERATION]["created_at"], row["id"]))
 
 
 def username_in_use(
-    users: dict[str, dict[str, Any]], requests: dict[str, dict[str, Any]], uid: int, username: str
+    users: Mapping[str, dict[str, Any]], requests: Mapping[str, dict[str, Any]], uid: int, username: str
 ) -> bool:
     folded = username.casefold()
     return any(

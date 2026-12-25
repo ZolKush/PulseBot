@@ -7,6 +7,7 @@ import json
 import secrets
 import time
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -50,7 +51,7 @@ def _remote_version(user: PanelUser) -> tuple[object, ...]:
     )
 
 
-def _write_in_flight(requests: dict[str, dict[str, Any]], uid: int) -> bool:
+def _write_in_flight(requests: Mapping[str, dict[str, Any]], uid: int) -> bool:
     return any(
         row.get("user_id") == uid
         and row.get("status") == ACTIVATION_PENDING

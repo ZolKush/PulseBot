@@ -172,7 +172,9 @@ class ZabbixClient:
         hosts = [Host(_id(row, "hostid"), _text(row, "name")) for row in rows]
         return tuple(sorted(hosts, key=lambda host: (host.name.casefold(), host.id)))
 
-    async def problems(self, hosts: Sequence[Host], *, staff: bool = False) -> tuple[Problem, ...]:
+    async def problems(
+        self, hosts: Sequence[Host], *, staff: bool = False, comments: bool = False
+    ) -> tuple[Problem, ...]:
         if not hosts:
             raise ZabbixError("No monitored hosts visible in Zabbix")
         host_names = {host.id: host.name for host in hosts}
@@ -193,9 +195,9 @@ class ZabbixClient:
             "object": 0,
             "recent": False,
         }
-        if staff:
+        if staff and comments:
             params["selectAcknowledges"] = ["message"]
-        else:
+        if not staff:
             params.update(severities=[2, 3, 4, 5], suppressed=False)
 
         rows = await self._request("problem.get", params)
@@ -237,7 +239,7 @@ class ZabbixClient:
                     source_host_name = host_names[next(iter(members))]
                     members = {target}
             comment = ""
-            if staff:
+            if staff and comments:
                 messages = (_text(update, "message").strip() for update in _rows(row.get("acknowledges")))
                 comment = next((message for message in messages if message), "")
             for host_id in members:

@@ -105,6 +105,7 @@ def normalize_review_messages(raw: Any) -> dict[str, list[dict[str, Any]]]:
                     "chat_id": chat_id,
                     "message_id": message_id,
                     "generation": generation,
+                    **({"owner_only": True} if raw_ref.get("owner_only") else {}),
                 }
             )
         if clean_refs:

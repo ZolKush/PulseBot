@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import sqlite3
-import tempfile
 import time
-import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar
 
 from .errors import SchemaError
-from .io import fsync_directory, secure_directory, tighten_file_permissions
 from .sqlite_backend import SQLiteBackend
 from .workers import run_worker
 
@@ -102,31 +98,7 @@ class RemnaWaveStore:
     async def backup(self) -> Path:
         """Publish a consistent, checked SQLite snapshot including committed journal state."""
 
-        def create() -> Path:
-            directory = self.backend.data_root / "sqlite-backups"
-            secure_directory(directory)
-            target = directory / f"remnawave-{int(time.time())}-{uuid.uuid4().hex}.sqlite3"
-            fd, name = tempfile.mkstemp(prefix=".remnawave-", dir=directory)
-            os.close(fd)
-            temporary = Path(name)
-            try:
-                with (
-                    contextlib.closing(self.backend.connect(read_only=True)) as source,
-                    contextlib.closing(sqlite3.connect(temporary)) as destination,
-                ):
-                    source.backup(destination)
-                    if destination.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
-                        raise SchemaError("Не удалось проверить резервную копию SQLite")
-                tighten_file_permissions(temporary)
-                with temporary.open("rb+") as file:
-                    os.fsync(file.fileno())
-                os.replace(temporary, target)
-                fsync_directory(directory)
-                return target
-            finally:
-                temporary.unlink(missing_ok=True)
-
-        return await run_worker(create)
+        return await run_worker(self.backend.backup, "remnawave")
 
     async def read_control(self) -> dict[str, int]:
         def read(db: sqlite3.Connection) -> dict[str, int]:
@@ -195,11 +167,15 @@ class RemnaWaveStore:
 
         return await self._run(read, write=False)
 
-    async def mark_webhooks_handled(self, user_id: int, last_row: int) -> None:
+    async def mark_webhooks_handled(self, processed: list[tuple[int, int]]) -> None:
+        """Acknowledge only published per-user prefixes, preserving arrivals during REST reads."""
+        if not processed:
+            return
+
         def finish(db: sqlite3.Connection) -> None:
-            db.execute(
+            db.executemany(
                 "UPDATE remnawave_inbox SET pending=0 WHERE user_id=? AND rowid<=? AND pending=1",
-                (user_id, last_row),
+                processed,
             )
 
         await self._run(finish)

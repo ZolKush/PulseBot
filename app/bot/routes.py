@@ -214,7 +214,7 @@ def _register_users_routes(
     flow = build_users_flow()
     conversations.append(flow)
     application.add_handler(flow)
-    application.add_handler(CallbackQueryHandler(export_clients_xlsx_cb, pattern=r"^users:export:xlsx$"))
+    application.add_handler(CallbackQueryHandler(export_clients_xlsx_cb, pattern=r"^users:export:xlsx$", block=False))
 
 
 def _register_menu_routes(application: Application) -> None:

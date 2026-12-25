@@ -12,7 +12,7 @@ from ...bot.guards import require_admin
 from ...bot.ui import clip_text
 from ...config import logger
 from ...messaging.review_sync import record_review_delivery, review_completion
-from ...storage import get_service_request_copy, get_user_meta_copy, service_requests_snapshot
+from ...storage import get_service_request_copy, get_user_meta_copy, request_page
 from . import state
 from .views import request_card, request_markup, request_status_label, user_nickname
 
@@ -31,27 +31,16 @@ async def product_requests_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     archived = section == "archive"
     statuses = state.ARCHIVED_REQUEST_STATUSES if archived else state.ACTIVE_REQUEST_STATUSES
     await query.answer()
-    requests = [
-        request
-        for request in service_requests_snapshot().values()
-        if request.get("status") in statuses and request.get("kind") != state.REMNAWAVE_SETUP
-    ]
-    requests.sort(
-        key=lambda item: (
-            str(item.get("created_at") or ""),
-            int(item.get("id", 0) or 0),
-        ),
-        reverse=True,
+    requests, total, page, page_count = request_page(
+        statuses, state.REMNAWAVE_SETUP, int(match.group(2) or 0), REQUESTS_PAGE_SIZE
     )
-    page_count = max(1, (len(requests) + REQUESTS_PAGE_SIZE - 1) // REQUESTS_PAGE_SIZE)
-    page = min(int(match.group(2) or 0), page_count - 1)
     title = "🗃 <b>Архив заявок</b>" if archived else "📥 <b>Заявки</b>"
     count_label = "Завершённых заявок" if archived else "Активных заявок"
-    lines = [title, "", f"{count_label}: <b>{len(requests)}</b>"]
+    lines = [title, "", f"{count_label}: <b>{total}</b>"]
     if requests:
         lines.append(f"Страница {page + 1} из {page_count}")
     rows: list[list[InlineKeyboardButton]] = []
-    for request in requests[page * REQUESTS_PAGE_SIZE : (page + 1) * REQUESTS_PAGE_SIZE]:
+    for request in requests:
         request_id = int(request.get("id", 0) or 0)
         user_id = int(request.get("user_id", 0) or 0)
         meta = get_user_meta_copy(user_id) or {}

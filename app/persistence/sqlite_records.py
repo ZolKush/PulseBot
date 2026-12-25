@@ -13,6 +13,7 @@ from typing import Any
 from .errors import SchemaError
 from .io import decode_json
 from .layout import ZABBIX_ALERTS_KEY
+from .patches import AuditAppend, StorePatch
 from .sqlite_schema import DOCUMENT_TABLES, INDEX_FIELDS, INDEXED_STORES, MAPPING_TABLES
 
 
@@ -175,4 +176,84 @@ def _write_histories(connection: sqlite3.Connection, histories: dict[str, Any]) 
     )
 
 
-__all__ = ["read_store", "read_zabbix_alerts", "write_store", "write_zabbix_alerts"]
+def write_patch(db: sqlite3.Connection, name: str, patch: StorePatch | AuditAppend, previous: Any) -> None:
+    if isinstance(patch, AuditAppend):
+        last = db.execute("SELECT max(position) FROM audit_events").fetchone()[0]
+        start = 0 if last is None else last + 1
+        db.executemany(
+            "INSERT INTO audit_events(position,payload) VALUES (?,?)", enumerate(map(_encode, patch.entries), start)
+        )
+        excess = len(previous) + len(patch.entries) - 2000
+        if excess > 0:
+            db.execute(
+                "DELETE FROM audit_events WHERE position IN (SELECT position FROM audit_events ORDER BY position LIMIT ?)",
+                (excess,),
+            )
+        return
+    if name == "support.ticket_messages":
+        db.executemany("DELETE FROM ticket_histories WHERE ticket_key=?", ((key,) for key in patch.removed))
+        for key, history in patch.rows.items():
+            prior = previous.get(key, [])
+            if key not in previous:
+                db.execute("INSERT INTO ticket_histories(ticket_key) VALUES (?)", (key,))
+            # Legacy histories may have gaps. Use their actual keys instead
+            # of assuming a new append belongs at position len(prior).
+            positions = [
+                pos
+                for (pos,) in db.execute(
+                    "SELECT position FROM ticket_messages WHERE ticket_key=? ORDER BY position", (key,)
+                )
+            ]
+            if len(positions) != len(prior):
+                raise SchemaError("ticket history changed without a revision")
+            if len(history) < len(prior):
+                db.execute(
+                    "DELETE FROM ticket_messages WHERE ticket_key=? AND position>=?", (key, positions[len(history)])
+                )
+            start = positions[-1] + 1 if positions else 0
+            db.executemany(
+                "INSERT INTO ticket_messages(ticket_key,position,payload) VALUES (?,?,?) "
+                "ON CONFLICT(ticket_key,position) DO UPDATE SET payload=excluded.payload",
+                (
+                    (key, positions[i] if i < len(prior) else start + i - len(prior), _encode(msg))
+                    for i, msg in enumerate(history)
+                    if i >= len(prior) or prior[i] != msg
+                ),
+            )
+        return
+    table = MAPPING_TABLES[name]
+    fields = INDEX_FIELDS.get(table, ())
+    columns = ", ".join(("record_key", "payload", *fields))
+    updates = ", ".join(f"{field}=excluded.{field}" for field in ("payload", *fields))
+    placeholders = ", ".join("?" for _ in range(2 + len(fields)))
+    db.executemany(f"DELETE FROM {table} WHERE record_key=?", ((k,) for k in patch.removed))  # nosec B608
+    for key, record in patch.rows.items():
+        payload = record
+        if name == "messaging.outbox":
+            payload = {**record, "recipients": {}}
+        values = tuple(str(record[k]) if record.get(k) is not None else None for k in fields)
+        db.execute(
+            f"INSERT INTO {table}({columns}) VALUES ({placeholders}) "  # nosec B608
+            f"ON CONFLICT(record_key) DO UPDATE SET {updates}",
+            (key, _encode(payload), *values),
+        )
+        if name == "messaging.outbox":
+            prior_states = previous.get(key, {}).get("recipients", {})
+            states = record["recipients"]
+            db.executemany(
+                "DELETE FROM outbox_recipients WHERE event_key=? AND recipient_key=?",
+                ((key, uid) for uid in prior_states.keys() - states.keys()),
+            )
+            db.executemany(
+                "INSERT INTO outbox_recipients(event_key,recipient_key,status,next_attempt_at,payload) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(event_key,recipient_key) DO UPDATE SET status=excluded.status,"
+                "next_attempt_at=excluded.next_attempt_at,payload=excluded.payload",
+                (
+                    (key, uid, state.get("status"), state.get("next_attempt_at"), _encode(state))
+                    for uid, state in states.items()
+                    if prior_states.get(uid) != state
+                ),
+            )
+
+
+__all__ = ["read_store", "read_zabbix_alerts", "write_store", "write_patch", "write_zabbix_alerts"]

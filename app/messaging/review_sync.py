@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Collection
-from functools import partial
+from collections.abc import Callable, Collection
 from typing import Any
 
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
 from ..config import logger
-from ..storage import get_service_request_copy, get_user_meta_copy, service_requests_snapshot
-from ..users.staff import is_admin_meta
+from ..storage import get_service_request_copy, get_user_meta_copy, review_message_targets, service_requests_snapshot
 from .review_refs import (
-    REVIEW_COMPLETION_TYPE,
+    PendingReview,
+    ReviewRef,
+    can_review,
     register_review_reference,
-    remove_review_reference,
+    remove_review_references_for_message,
     review_completion,
+    review_references,
 )
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
 
@@ -27,31 +28,16 @@ async def record_review_delivery(
     completion: object,
     recipient_id: int,
     message: Any,
+    *,
+    pending: PendingReview | None = None,
 ) -> bool:
-    """Attach a delivered outbox message to its canonical request generation."""
+    """Attach a delivered message to its canonical request generation."""
 
-    delivery = await register_review_reference(completion, recipient_id, message)
+    delivery = await register_review_reference(completion, recipient_id, message, pending=pending)
     if delivery is None:
         return True
-    scope, target_id, chat_id, message_id, registered = delivery
-    if registered:
-        if scope == "access":
-            result = await refresh_access_review_message(bot, target_id, recipient_id, chat_id, message_id)
-        else:
-            result = await refresh_service_review_message(bot, target_id, recipient_id, chat_id, message_id)
-        return result != "retryable"
-    return await _edit_stale_delivery(bot, chat_id=chat_id, message_id=message_id)
-
-
-async def _edit_stale_delivery(bot: Any, *, chat_id: int, message_id: int) -> bool:
-    result = await _edit_card(
-        bot,
-        chat_id=chat_id,
-        message_id=message_id,
-        text="⚠️ Эта карточка относится к уже завершённой или заменённой заявке.",
-        reply_markup=None,
-    )
-    return result != "retryable"
+    ref, registered = delivery
+    return await _refresh(bot, ref, registered=registered, pending=pending) != "retryable"
 
 
 def _is_not_modified(exc: BadRequest) -> bool:
@@ -77,16 +63,16 @@ async def _edit_card(
     *,
     chat_id: int,
     message_id: int,
-    text: str = "",
-    reply_markup: Any = None,
-    render: Callable[[], tuple[str, Any]] | None = None,
+    render: Callable[[], tuple[str, Any] | None],
 ) -> str:
     attempts = 3
     for attempt in range(1, attempts + 1):
         if flood_wait_remaining():
             return "retryable"
-        if render is not None:
-            text, reply_markup = render()
+        card = render()
+        if card is None:
+            return "terminal"
+        text, reply_markup = card
         try:
             await bot.edit_message_text(
                 chat_id=chat_id,
@@ -133,174 +119,95 @@ async def _edit_card(
     return "retryable"
 
 
-async def _run_bounded(tasks: list[Callable[[], Awaitable[Any]]], *, limit: int = 4) -> None:
-    semaphore = asyncio.Semaphore(max(1, limit))
+def _render_card(ref: ReviewRef, actor: dict[str, Any]) -> tuple[str, Any] | None:
+    if ref.scope == "access":
+        from ..access.views import access_request_card, access_request_markup
 
-    async def run(task: Callable[[], Awaitable[Any]]) -> None:
-        async with semaphore:
-            await task()
-
-    await asyncio.gather(*(run(task) for task in tasks))
-
-
-async def refresh_access_review_message(
-    bot: Any,
-    target_user_id: int,
-    admin_id: int,
-    chat_id: int,
-    message_id: int,
-) -> str:
-    from ..access.views import access_request_card, access_request_markup
-
-    meta = get_user_meta_copy(target_user_id)
-    if not isinstance(meta, dict):
-        return "ok"
-
-    def render() -> tuple[str, Any]:
-        current = get_user_meta_copy(target_user_id)
-        if current is None:
-            return "⚠️ Заявка больше не существует.", None
+        current = get_user_meta_copy(ref.target_id)
+        if current is None or not ref.attached_to(current):
+            return None
         return access_request_card(current), access_request_markup(current)
 
-    result = await _edit_card(
-        bot,
-        chat_id=chat_id,
-        message_id=message_id,
-        render=render,
-    )
-    if result == "terminal":
-        await remove_review_reference(
-            scope="access",
-            target_id=target_user_id,
-            admin_id=admin_id,
-            chat_id=chat_id,
-            message_id=message_id,
+    from ..subscriptions.requests.views import request_card, request_markup
+
+    current = get_service_request_copy(ref.target_id)
+    if current is None or not ref.attached_to(current):
+        return None
+    meta = get_user_meta_copy(int(current.get("user_id", 0) or 0)) or {}
+    return request_card(current, meta), request_markup(current, actor)
+
+
+async def _refresh(bot: Any, ref: ReviewRef, *, registered: bool = True, pending: PendingReview | None = None) -> str:
+    def render() -> tuple[str, Any] | None:
+        # A retry may follow navigation, a replaced message or a permission change.
+        if pending and not pending.current(ref.admin_id):
+            return None
+        actor = get_user_meta_copy(ref.admin_id)
+        if actor is None or not can_review(actor, owner_only=ref.owner_only):
+            return None
+        targets = review_message_targets(ref.admin_id, ref.chat_id, ref.message_id)
+        if not registered:
+            if any(scope != "outbox" for scope, _ in targets):
+                return None
+            return "⚠️ Эта карточка относится к уже завершённой или заменённой заявке.", None
+        if (ref.scope, str(ref.target_id)) not in targets:
+            return None
+        return _render_card(ref, actor)
+
+    result = await _edit_card(bot, chat_id=ref.chat_id, message_id=ref.message_id, render=render)
+    if registered and result == "terminal":
+        await remove_review_references_for_message(
+            admin_id=ref.admin_id, chat_id=ref.chat_id, message_id=ref.message_id, only=ref
         )
     return result
+
+
+async def _sync(
+    bot: Any,
+    scope: str,
+    target_id: int,
+    record: dict[str, Any] | None,
+    exclude: Collection[tuple[int, int]] = (),
+) -> None:
+    if not record or not record.get("review_messages"):
+        return
+    semaphore = asyncio.Semaphore(4)
+
+    async def refresh(ref: ReviewRef) -> None:
+        async with semaphore:
+            await _refresh(bot, ref)
+
+    await asyncio.gather(
+        *(
+            refresh(ref)
+            for ref in review_references(scope, target_id, record)
+            if (ref.chat_id, ref.message_id) not in exclude
+        )
+    )
 
 
 async def sync_access_review_messages(bot: Any, target_user_id: int) -> None:
-    meta = get_user_meta_copy(target_user_id)
-    if not isinstance(meta, dict):
-        return
-    refs = meta.get("review_messages")
-    if not isinstance(refs, dict):
-        return
-    tasks: list[Callable[[], Awaitable[Any]]] = []
-    for raw_admin_id, raw_refs in list(refs.items()):
-        try:
-            admin_id = int(raw_admin_id)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        admin_refs = raw_refs if isinstance(raw_refs, list) else [raw_refs]
-        for ref in list(admin_refs):
-            if not isinstance(ref, dict):
-                continue
-            try:
-                chat_id = int(ref.get("chat_id", 0) or 0)
-                message_id = int(ref.get("message_id", 0) or 0)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            tasks.append(partial(refresh_access_review_message, bot, target_user_id, admin_id, chat_id, message_id))
-    await _run_bounded(tasks)
+    await _sync(bot, "access", target_user_id, get_user_meta_copy(target_user_id))
 
 
-async def refresh_service_review_message(
-    bot: Any,
-    request_id: int,
-    admin_id: int,
-    chat_id: int,
-    message_id: int,
-) -> str:
-    from ..subscriptions.requests.views import request_card, request_markup
-
-    request = get_service_request_copy(request_id)
-    if not isinstance(request, dict):
-        return "ok"
-
-    def render() -> tuple[str, Any]:
-        current = get_service_request_copy(request_id)
-        if current is None:
-            return "⚠️ Заявка больше не существует.", None
-        user_meta = get_user_meta_copy(int(current.get("user_id", 0) or 0)) or {}
-        actor_meta = get_user_meta_copy(admin_id) or {}
-        markup = request_markup(current, actor_meta) if is_admin_meta(actor_meta) else None
-        return request_card(current, user_meta), markup
-
-    result = await _edit_card(
-        bot,
-        chat_id=chat_id,
-        message_id=message_id,
-        render=render,
-    )
-    if result == "terminal":
-        await remove_review_reference(
-            scope="service",
-            target_id=request_id,
-            admin_id=admin_id,
-            chat_id=chat_id,
-            message_id=message_id,
-        )
-    return result
-
-
-async def sync_service_review_messages(
-    bot: Any,
-    request_id: int,
-    *,
-    exclude: Collection[tuple[int, int]] = (),
-) -> None:
-    request = get_service_request_copy(request_id)
-    if not isinstance(request, dict):
-        return
-    refs = request.get("review_messages")
-    if not isinstance(refs, dict):
-        return
-    tasks: list[Callable[[], Awaitable[Any]]] = []
-    for raw_admin_id, raw_refs in list(refs.items()):
-        try:
-            admin_id = int(raw_admin_id)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        admin_refs = raw_refs if isinstance(raw_refs, list) else [raw_refs]
-        for ref in list(admin_refs):
-            if not isinstance(ref, dict):
-                continue
-            try:
-                chat_id = int(ref.get("chat_id", 0) or 0)
-                message_id = int(ref.get("message_id", 0) or 0)
-            except (TypeError, ValueError, OverflowError):
-                continue
-            if (chat_id, message_id) in exclude:
-                continue
-            tasks.append(partial(refresh_service_review_message, bot, request_id, admin_id, chat_id, message_id))
-    await _run_bounded(tasks)
+async def sync_service_review_messages(bot: Any, request_id: int, *, exclude: Collection[tuple[int, int]] = ()) -> None:
+    await _sync(bot, "service", request_id, get_service_request_copy(request_id), exclude)
 
 
 async def sync_service_review_messages_for_user(
-    bot: Any,
-    user_id: int,
-    *,
-    exclude: Collection[tuple[int, int]] = (),
+    bot: Any, user_id: int, *, exclude: Collection[tuple[int, int]] = ()
 ) -> None:
     """Refresh every request card affected by a mutation of one user."""
 
     requests = service_requests_snapshot(user_id=user_id)
-    request_ids = sorted(
-        int(request.get("id", 0) or 0)
-        for request in requests.values()
-        if isinstance(request, dict) and int(request.get("user_id", 0) or 0) == user_id
-    )
-    for request_id in request_ids:
+    for request in sorted(requests.values(), key=lambda row: int(row.get("id") or 0)):
+        request_id = int(request.get("id") or 0)
         if request_id > 0:
-            await sync_service_review_messages(bot, request_id, exclude=exclude)
+            await _sync(bot, "service", request_id, request, exclude)
 
 
 __all__ = [
-    "REVIEW_COMPLETION_TYPE",
     "record_review_delivery",
-    "refresh_access_review_message",
-    "refresh_service_review_message",
     "review_completion",
     "sync_access_review_messages",
     "sync_service_review_messages",

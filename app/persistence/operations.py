@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import uuid
+from collections.abc import MutableMapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -66,7 +67,7 @@ def enqueue_important_outbox(cfg: ImportantData, event: dict[str, Any]) -> dict[
 
 
 def _enqueue_outbox(
-    outbox: dict[str, dict[str, Any]],
+    outbox: MutableMapping[str, dict[str, Any]],
     event: dict[str, Any],
     label: str,
 ) -> dict[str, Any]:
@@ -141,7 +142,9 @@ def append_audit_entry(
         "target_user_id": int(target_user_id) if target_user_id is not None else None,
         "details": safe_details,
     }
-    cfg.audit_log = [*list(cfg.audit_log or []), entry][-2000:]
+    cfg.audit_log.append(entry)
+    if len(cfg.audit_log) > 2000:
+        del cfg.audit_log[:-2000]
     return copy.deepcopy(entry)
 
 

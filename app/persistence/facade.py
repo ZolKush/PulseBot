@@ -4,15 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypeVar
 
 from ..runtime.logging import logger
-from ..users.staff import staff_public_signature
 from . import deliveries
 from .aggregate_mapping import (
+    Projection,
     apply_important_data,
     apply_user_data,
     important_data_from_uow,
@@ -20,9 +19,12 @@ from .aggregate_mapping import (
 )
 from .aggregates import ImportantData, UpdateAborted, UserData
 from .captcha import CaptchaResult, CaptchaStatus, CaptchaStore
+from .drafts import draft
 from .errors import PersistenceError
+from .indexes import Indexes, Target, pending_point
 from .normalization import normalize_outbox
-from .snapshots import BackendSnapshot
+from .queries import StorageQueries
+from .snapshots import BackendSnapshot, StoreSnapshot
 from .sqlite_backend import SQLiteBackend
 from .unit_of_work import UnitOfWork
 from .workers import run_worker
@@ -35,16 +37,14 @@ class StorageNotInitializedError(PersistenceError):
     """Storage was used before explicit post-lock initialization."""
 
 
-class StorageFacade:
+class StorageFacade(StorageQueries):
     def __init__(self) -> None:
+        super().__init__()
         self._backend: SQLiteBackend | None = None
         self._captcha: CaptchaStore | None = None
-        self._user = UserData()
-        self._important = ImportantData()
         self._revision = 0
         self._snapshot: BackendSnapshot | None = None
         self._update_lock: asyncio.Lock | None = None
-        self._publish_lock = threading.RLock()
 
     def initialize(self, data_dir: Path | str, *, create: bool = False, captcha_enabled: bool | None = None) -> int:
         backend = SQLiteBackend(data_dir)
@@ -55,11 +55,14 @@ class StorageFacade:
         with backend.unit_of_work() as uow:
             user = user_data_from_uow(uow)
             important = important_data_from_uow(uow)
-            revision = uow.current_snapshot.revision
+            snapshot = SQLiteBackend.runtime_snapshot(uow.current_snapshot)
+            revision = snapshot.revision
         # Startup validates all v1 records. Subsequent updates only need the live stores.
         runtime = SQLiteBackend(backend.data_root, runtime_only=True)
         captcha = None
         if captcha_enabled is not None:
+            # Only the launcher installs runtime indexes. Inspection stays read-only.
+            runtime.install_delivery_index()
             store = CaptchaStore(runtime.connect)
             store.initialize(user.authorized_users.keys(), enabled=captcha_enabled)
             if captcha_enabled:
@@ -69,8 +72,9 @@ class StorageFacade:
             self._backend = runtime
             self._user = user
             self._important = important
+            self._indexes = Indexes(user, important)
             self._revision = revision
-            self._snapshot = None
+            self._snapshot = snapshot
             self._update_lock = None
         return revision
 
@@ -90,17 +94,16 @@ class StorageFacade:
         return await self._captcha_reader().passes()
 
     async def update_user_data(self, update_fn: Callable[[UserData], T]) -> T:
-        return await self._update(lambda: self._user, update_fn, user_data_from_uow, apply_user_data)
+        return await self._update(lambda: self._user, update_fn, apply_user_data)
 
     async def update_important_data(self, update_fn: Callable[[ImportantData], T]) -> T:
-        return await self._update(lambda: self._important, update_fn, important_data_from_uow, apply_important_data)
+        return await self._update(lambda: self._important, update_fn, apply_important_data)
 
     async def _update(
         self,
         current: Callable[[], A],
         update_fn: Callable[[A], T],
-        load: Callable[[UnitOfWork], A],
-        apply: Callable[[UnitOfWork, A, A], None],
+        apply: Callable[[BackendSnapshot, A, A], Projection[A]],
     ) -> T:
         backend = self._require_backend()
         async with self._lock():
@@ -112,19 +115,20 @@ class StorageFacade:
                         # before the callback makes permission or cross-store checks.
                         self._reload(uow)
                     previous = current()
-                    aggregate = copy.deepcopy(previous)
+                    aggregate = draft(previous)
                     result = update_fn(aggregate)
-                    if aggregate == previous:
+                    publication = apply(snapshot, aggregate, previous)
+                    if not publication.stores:
                         self._snapshot = snapshot
                         return result
-                    apply(uow, aggregate, previous)
                     try:
-                        await uow.commit_async()
+                        await uow.commit_async(publication.stores)
                     finally:
                         # A cancelled caller still publishes the committed result.
                         if uow.current_snapshot.revision != snapshot.revision:
-                            published = load(uow)
+                            published = publication.value
                             with self._publish_lock:
+                                self._indexes.publish(previous, published, publication.keys)
                                 if isinstance(published, UserData):
                                     self._user = published
                                 else:
@@ -135,115 +139,20 @@ class StorageFacade:
             except UpdateAborted:
                 raise
             except Exception:
-                logger.exception("Не удалось обновить SQLite %s", load.__name__)
+                logger.exception("Не удалось обновить SQLite %s", apply.__name__)
                 raise
 
-    def user_meta(self, user_id: int) -> dict[str, Any] | None:
-        with self._publish_lock:
-            meta = self._user.authorized_users.get(str(user_id))
-            return copy.deepcopy(meta) if isinstance(meta, dict) else None
-
-    def authorized_users(
-        self, *, fields: tuple[str, ...] | None = None, remote_id: int | None = None
-    ) -> dict[str, dict[str, Any]]:
-        with self._publish_lock:
-            return copy.deepcopy(
-                {
-                    k: meta if fields is None else {field: meta.get(field) for field in fields}
-                    for k, meta in self._user.authorized_users.items()
-                    if remote_id is None or meta.get("remnawave_id") == remote_id
-                }
-            )
-
-    def service_request(self, request_id: int | str) -> dict[str, Any] | None:
-        with self._publish_lock:
-            return copy.deepcopy(self._user.service_requests.get(str(request_id)))
-
-    def service_requests(self, *, user_id: int | None = None, status: str | None = None) -> dict[str, dict[str, Any]]:
-        with self._publish_lock:
-            return copy.deepcopy(
-                {
-                    k: row
-                    for k, row in self._user.service_requests.items()
-                    if (user_id is None or row.get("user_id") == user_id)
-                    and (status is None or row.get("status") == status)
-                }
-            )
-
-    def product_settings(self) -> dict[str, Any]:
-        with self._publish_lock:
-            return copy.deepcopy(self._user.product_settings)
-
-    def user_audit_entries(self, user_id: int, *, limit: int = 5) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
-        with self._publish_lock:
-            for item in reversed(self._user.audit_log):
-                try:
-                    target = int(item.get("target_user_id", 0) or 0)
-                except (TypeError, ValueError):
-                    continue
-                if target == int(user_id):
-                    result.append(copy.deepcopy(item))
-                    if len(result) >= max(1, int(limit)):
-                        break
-        return result
-
-    def active_maintenance(self) -> dict[str, Any] | None:
-        with self._publish_lock:
-            item = self._important.maintenance
-            return copy.deepcopy(item) if item.get("active") else None
-
-    def scheduled_maintenance(self) -> dict[str, Any] | None:
-        with self._publish_lock:
-            item = self._important.scheduled_maintenance
-            return copy.deepcopy(item) if item.get("id") else None
-
-    def ticket(self, ticket_id: int) -> dict[str, Any] | None:
-        with self._publish_lock:
-            item = self._important.tickets.get(str(ticket_id))
-            return copy.deepcopy(item) if isinstance(item, dict) else None
-
-    def ticket_summaries(self) -> dict[str, dict[str, Any]]:
-        with self._publish_lock:
-            return {
-                key: copy.deepcopy({field: item for field, item in value.items() if field != "messages"})
-                for key, value in self._important.tickets.items()
-                if isinstance(value, dict)
-            }
-
-    def ticket_creations(self) -> list[tuple[object, object]]:
-        """Snapshot quota inputs without copying ticket conversations or attachments."""
-        with self._publish_lock:
-            return [
-                (ticket.get("user_id"), ticket.get("created_at"))
-                for ticket in self._important.tickets.values()
-                if isinstance(ticket, dict)
-            ]
-
-    def user_open_tickets(self, user_id: int) -> list[dict[str, Any]]:
-        result: list[dict[str, Any]] = []
-        with self._publish_lock:
-            for ticket in self._important.tickets.values():
-                if not isinstance(ticket, dict):
-                    continue
-                try:
-                    owner_id = int(ticket.get("user_id", 0) or 0)
-                except (TypeError, ValueError):
-                    continue
-                if owner_id == user_id and str(ticket.get("status", "open")) != "closed":
-                    result.append(copy.deepcopy(ticket))
-        return result
-
-    def admin_name(self, admin_id: int) -> str | None:
-        meta = self.user_meta(admin_id)
-        if (
-            not isinstance(meta, dict)
-            or meta.get("role") != "admin"
-            or meta.get("access_state") != "approved"
-            or not bool(meta.get("enabled"))
-        ):
-            return None
-        return staff_public_signature(meta)
+    async def update_review_message(
+        self, admin_id: int, chat_id: int, message_id: int, callback: Callable[[UserData, frozenset[Target]], int]
+    ) -> int:
+        # Wait for any in-flight registration before a negative lookup. Recheck
+        # under the transaction lock on a hit (another writer may have won).
+        async with self._lock():
+            if not self.review_message_targets(admin_id, chat_id, message_id):
+                return 0
+        return await self.update_user_data(
+            lambda data: callback(data, self.review_message_targets(admin_id, chat_id, message_id))
+        )
 
     async def due_outbox(self, limit: int) -> list[tuple[str, str, int]]:
         return await run_worker(deliveries.due, self._require_backend(), limit)
@@ -304,8 +213,13 @@ class StorageFacade:
             updated = dict(state)
 
             def commit() -> None:
-                removed = deliveries.save(backend, self._revision, source, event_id, uid, updated)
+                removed, tx_id = deliveries.save(backend, self._revision, source, event_id, uid, updated)
                 with self._publish_lock:
+                    if source == "user" and event["completion"].get("type") == "review_card":
+                        for receipt, active in ((expected[1], False), (updated, True)):
+                            if point := pending_point(uid, receipt):
+                                self._indexes.link(point, ("outbox", event_id), active)
+                    self._cache_receipt(tx_id, event_id, uid, updated, removed)
                     if removed:
                         del aggregate.outbox[event_id]
                     else:
@@ -314,6 +228,23 @@ class StorageFacade:
 
             await run_worker(commit)
             return True
+
+    def _cache_receipt(self, tx_id: str, key: str, uid: int, state: dict[str, Any], removed: bool) -> None:
+        snapshot = self._snapshot
+        if not snapshot or snapshot.revision != self._revision:
+            return
+        store = snapshot.stores["messaging.outbox"]
+        events = dict(store.data)
+        if removed:
+            events.pop(key, None)
+        else:
+            event = events[key]
+            recipients = dict(event["recipients"])
+            recipients[str(uid)] = state
+            events[key] = {**event, "recipients": recipients}
+        stores = dict(snapshot.stores)
+        stores[store.name] = StoreSnapshot(store.name, store.revision + 1, events)
+        self._snapshot = BackendSnapshot(snapshot.revision + 1, tx_id, stores, snapshot.migration)
 
     def outbox(self) -> list[tuple[str, dict[str, Any]]]:
         with self._publish_lock:
@@ -391,6 +322,7 @@ class StorageFacade:
         with self._publish_lock:
             self._user = user
             self._important = important
+            self._indexes = Indexes(user, important)
             self._revision = uow.current_snapshot.revision
 
 

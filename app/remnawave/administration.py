@@ -44,7 +44,7 @@ class Administration:
         bot = self.integration
         control = await bot.store.read_control()
         owner(actor_id)
-        profiles = authorized_users_snapshot()
+        profiles = authorized_users_snapshot(fields=("remnawave_id", "remnawave_issue"))
         inspected = self._preview.panel_only if self._preview and self._preview.actor_id == actor_id else None
         operations = pending_requests(service_requests_snapshot(status=PENDING))
         oldest = max(0, int(time.time() - operations[0][OPERATION]["created_at"])) if operations else 0
@@ -156,7 +156,7 @@ class Administration:
         elif section == "issues":
             entries = [
                 (uid, meta.get("remnawave_id"), meta["remnawave_issue"])
-                for uid, meta in authorized_users_snapshot().items()
+                for uid, meta in authorized_users_snapshot(fields=("remnawave_id", "remnawave_issue")).items()
                 if meta.get("remnawave_issue")
             ]
         else:

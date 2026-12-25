@@ -9,7 +9,7 @@ from typing import Any, cast
 
 from ..bot.guards import checked_staff
 from ..config import TZ
-from ..storage import ImportantData, UpdateAborted, get_user_meta_copy, update_important_data
+from ..storage import ImportantData, UpdateAborted, get_user_meta_copy, ticket_quota_inputs, update_important_data
 from .history import _now_iso
 from .models import Ticket
 
@@ -177,14 +177,12 @@ async def create_ticket(
         if not current or current.get("role") != "user" or current.get("access_state") != "approved":
             raise TicketFlowError("access_denied")
         tickets = config.tickets
-        for raw_ticket in tickets.values():
-            if not isinstance(raw_ticket, dict):
-                continue
-            if _safe_int(raw_ticket.get("user_id")) == user_id and str(raw_ticket.get("status", "open")) != "closed":
-                raise TicketFlowError("open_ticket_exists")
+        has_open, creations = ticket_quota_inputs(user_id)
+        if has_open:
+            raise TicketFlowError("open_ticket_exists")
         now = datetime.now(TZ)
         reset_at = monthly_ticket_reset_at(
-            ((t.get("user_id"), t.get("created_at")) for t in tickets.values() if isinstance(t, dict)),
+            creations,
             user_id=user_id,
             limit=current.get("monthly_ticket_limit"),
             now=now,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes, ConversationHandler
@@ -20,7 +19,7 @@ from ..bot.ui import (
     urgency_emoji,
 )
 from ..messaging.message_cleanup import record_navigation_result
-from ..storage import get_ticket_copy, ticket_summaries_snapshot
+from ..storage import get_ticket_copy, ticket_page
 from .notifications import queue_ticket_attachments
 from .operations import _safe_int
 from .routes import ACTIVE_PAGE_SIZE, ARCHIVE_PAGE_SIZE
@@ -37,26 +36,7 @@ async def _show_ticket_dashboard(
     if uid is None:
         return ConversationHandler.END
 
-    active = [
-        ticket for ticket in ticket_summaries_snapshot().values() if str(ticket.get("status", "open")) != "closed"
-    ]
-
-    def sort_key(ticket: dict[str, Any]) -> tuple[int, int]:
-        ticket_id = _safe_int(ticket.get("id"))
-        assignee_id = _safe_int(ticket.get("assignee_id"))
-        group = 0 if not assignee_id else (1 if assignee_id == uid else 2)
-        return group, -ticket_id
-
-    active.sort(key=sort_key)
-    total = len(active)
-    total_pages = max(1, (total + ACTIVE_PAGE_SIZE - 1) // ACTIVE_PAGE_SIZE)
-    page = max(0, min(int(page), total_pages - 1))
-    page_items = active[page * ACTIVE_PAGE_SIZE : (page + 1) * ACTIVE_PAGE_SIZE]
-    counts = {"unpicked": 0, "mine": 0, "others": 0}
-    for ticket in active:
-        assignee_id = _safe_int(ticket.get("assignee_id"))
-        group = "unpicked" if not assignee_id else ("mine" if assignee_id == uid else "others")
-        counts[group] += 1
+    (page_items, total, page, total_pages), counts = ticket_page(uid, page, ACTIVE_PAGE_SIZE)
 
     lines = [
         "🎫 <b>Тикеты — панель</b>",
@@ -165,16 +145,7 @@ async def _show_archive_page(
     page: int,
 ) -> int:
     del context
-    closed = sorted(
-        [ticket for ticket in ticket_summaries_snapshot().values() if str(ticket.get("status", "open")) == "closed"],
-        key=lambda ticket: str(ticket.get("closed_at") or ticket.get("updated_at") or ""),
-        reverse=True,
-    )
-    total = len(closed)
-    total_pages = max(1, (total + ARCHIVE_PAGE_SIZE - 1) // ARCHIVE_PAGE_SIZE)
-    page = max(0, min(page, total_pages - 1))
-    start = page * ARCHIVE_PAGE_SIZE
-    items = closed[start : start + ARCHIVE_PAGE_SIZE]
+    (items, total, page, total_pages), _ = ticket_page(None, page, ARCHIVE_PAGE_SIZE)
 
     lines = [
         "🗂 <b>Тикеты — архив</b>",

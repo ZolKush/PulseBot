@@ -8,19 +8,28 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .errors import CommittedTransactionError, SchemaError, StorageConflictError
 from .io import decode_json, fsync_directory, secure_directory, tighten_file_permissions
-from .layout import STORE_SPECS, ZABBIX_ALERTS_STORE, default_store_data
+from .layout import STORE_SPECS, ZABBIX_ALERTS_KEY, ZABBIX_ALERTS_STORE, default_store_data
 from .locking import StateLock
+from .patches import AuditAppend, StorePatch
 from .schema import validate_store_data
 from .snapshots import BackendSnapshot, StoreSnapshot
-from .sqlite_records import read_store, read_zabbix_alerts, write_store, write_zabbix_alerts
-from .sqlite_schema import ARCHIVE_TABLES, DATABASE_FILENAME, INDEXED_STORES, SCHEMA_VERSION, create_schema
+from .sqlite_records import read_store, read_zabbix_alerts, write_patch, write_store, write_zabbix_alerts
+from .sqlite_schema import (
+    ACTIVE_RECIPIENT_INDEX,
+    ARCHIVE_TABLES,
+    DATABASE_FILENAME,
+    INDEXED_STORES,
+    SCHEMA_VERSION,
+    create_schema,
+)
 from .unit_of_work import UnitOfWork
 
 
@@ -56,6 +65,15 @@ class SQLiteBackend:
     def exists(self) -> bool:
         # A malformed or partial target must be inspected, never replaced.
         return self.database_path.exists()
+
+    @staticmethod
+    def runtime_snapshot(full: BackendSnapshot) -> BackendSnapshot:
+        """Reuse the validated startup projection without retaining archived data."""
+        stores = {name: store for name, store in full.stores.items() if name not in ARCHIVE_TABLES}
+        cache = stores[ZABBIX_ALERTS_STORE]
+        alerts = {ZABBIX_ALERTS_KEY: cache.data[ZABBIX_ALERTS_KEY]} if ZABBIX_ALERTS_KEY in cache.data else {}
+        stores[cache.name] = StoreSnapshot(cache.name, cache.revision, alerts)
+        return BackendSnapshot(full.revision, full.transaction_id, stores, full.migration)
 
     def inspect(self) -> BackendSnapshot:
         """Check all stores without recovering a hot journal."""
@@ -144,24 +162,33 @@ class SQLiteBackend:
             raise SchemaError("archived monitoring stores are read-only")
         # Validate the whole mutation before acquiring the SQL writer lock.
         for name, data in changes.items():
-            validate_store_data(name, 1, data)
+            if isinstance(data, (StorePatch, AuditAppend)):
+                data.validate(name)
+            else:
+                validate_store_data(name, 1, data)
         with contextlib.closing(self.connect()) as connection:
             connection.execute("BEGIN IMMEDIATE" if changes else "BEGIN")
-            committed = False
-            tx_id = ""
             try:
                 current = self._load(connection, runtime_only=self._runtime_only, previous=previous)
                 if current.revision != base_revision:
                     raise StorageConflictError(
                         f"stale storage revision {base_revision}; current revision is {current.revision}"
                     )
-                effective = {name: data for name, data in changes.items() if data != current.stores[name].data}
+                effective: dict[str, Any] = {}
+                for name, change in changes.items():
+                    prior = current.stores[name].data
+                    data = change.merge(name, prior) if isinstance(change, (StorePatch, AuditAppend)) else change
+                    if data != prior:
+                        effective[name] = data
                 if not effective:
                     connection.rollback()
                     return current
                 tx_id = uuid.uuid4().hex
                 for name, data in effective.items():
-                    if self._runtime_only and name == ZABBIX_ALERTS_STORE:
+                    change = changes[name]
+                    if isinstance(change, (StorePatch, AuditAppend)):
+                        write_patch(connection, name, change, current.stores[name].data)
+                    elif self._runtime_only and name == ZABBIX_ALERTS_STORE:
                         write_zabbix_alerts(connection, data)
                     else:
                         write_store(connection, name, data)
@@ -173,17 +200,61 @@ class SQLiteBackend:
                 connection.execute(
                     "UPDATE storage_metadata SET revision=revision+1, transaction_id=? WHERE singleton=1", (tx_id,)
                 )
-                result = self._load(connection, runtime_only=self._runtime_only, previous=current)
+                if self._runtime_only:
+                    # An exact revision match in this transaction makes unchanged
+                    # rows reusable. The new projections were detached and validated.
+                    stores = dict(current.stores)
+                    for name, data in effective.items():
+                        stores[name] = StoreSnapshot(name, stores[name].revision + 1, data)
+                    result = BackendSnapshot(current.revision + 1, tx_id, stores, current.migration)
+                else:
+                    result = self._load(connection)
                 self._checkpoint("before_commit")
                 connection.commit()
-                committed = True
-                self._checkpoint("after_commit")
-                return result
-            except BaseException as exc:
-                if committed:
-                    raise CommittedTransactionError(tx_id) from exc
+            except BaseException:
                 connection.rollback()
                 raise
+            try:
+                self._checkpoint("after_commit")
+            except BaseException as exc:
+                raise CommittedTransactionError(result) from exc
+            return result
+
+    def backup(self, label: Literal["remnawave", "outbox"]) -> Path:
+        """Publish a verified, durable snapshot before a runtime schema change."""
+        directory = self.data_root / "sqlite-backups"
+        secure_directory(directory)
+        target = directory / f"{label}-{int(time.time())}-{uuid.uuid4().hex}.sqlite3"
+        fd, name = tempfile.mkstemp(prefix=f".{label}-", dir=directory)
+        os.close(fd)
+        temporary = Path(name)
+        try:
+            with (
+                contextlib.closing(self.connect(read_only=True)) as source,
+                contextlib.closing(sqlite3.connect(temporary)) as destination,
+            ):
+                source.backup(destination)
+                if destination.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                    raise SchemaError("Не удалось проверить резервную копию SQLite")
+            tighten_file_permissions(temporary)
+            with temporary.open("rb+") as file:
+                os.fsync(file.fileno())
+            os.replace(temporary, target)
+            fsync_directory(directory)
+            return target
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def install_delivery_index(self) -> None:
+        with contextlib.closing(self.connect(read_only=True)) as db:
+            if db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND name='outbox_incomplete_event_idx'"
+            ).fetchone():
+                return
+        self.backup("outbox")
+        with contextlib.closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(ACTIVE_RECIPIENT_INDEX)
 
     def unit_of_work(self, previous: BackendSnapshot | None = None) -> UnitOfWork:
         return UnitOfWork(self, previous)

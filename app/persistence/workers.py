@@ -1,4 +1,4 @@
-"""Wait for SQLite workers even if shutdown cancels their caller repeatedly."""
+"""Wait for workers even if shutdown cancels their caller repeatedly."""
 
 from __future__ import annotations
 
@@ -11,7 +11,11 @@ T = TypeVar("T")
 
 
 async def run_worker(operation: Callable[P, T], /, *args: P.args, **kwargs: P.kwargs) -> T:
-    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    return await await_completion(asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs)))
+
+
+async def await_completion(task: asyncio.Future[T]) -> T:
+    """Keep shared work alive, then propagate a failure or the caller's cancellation."""
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

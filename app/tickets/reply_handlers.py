@@ -276,6 +276,7 @@ async def ticket_user_reply_text(
                 [assignee_id],
                 event_line="💬 <b>Пользователь ответил по тикету</b>",
                 kind="ticket_user_reply",
+                attachment_limit=1 if attachment else 0,
             )
 
     try:

@@ -12,6 +12,7 @@ from telegram.ext import ContextTypes
 from ...bot.guards import get_user_id, require_owner
 from ...config import TZ
 from ...persistence.errors import PersistenceError
+from ...persistence.workers import run_worker
 from ...runtime.logging import logger
 from ...storage import (
     UserData,
@@ -27,6 +28,8 @@ from ...storage import (
 from ..staff import is_active_admin_meta, is_admin_meta, is_owner_meta
 from .client_export import build_client_workbook, client_export_filename
 
+_export_lock = asyncio.Lock()
+
 
 @require_owner
 async def export_clients_xlsx_cb(
@@ -38,8 +41,15 @@ async def export_clients_xlsx_cb(
     actor_id = get_user_id(update)
     if query is None or chat is None or actor_id is None or chat.id != actor_id:
         return
-    await query.answer("Формирую таблицу…")
+    if _export_lock.locked():
+        await query.answer("Выгрузка уже выполняется.")
+        return
+    async with _export_lock:
+        await query.answer("Формирую таблицу…")
+        await _export(context, actor_id)
 
+
+async def _export(context: ContextTypes.DEFAULT_TYPE, actor_id: int) -> None:
     # Take the in-memory snapshots together before yielding to the CAPTCHA reader.
     # A user registering during that read must not appear without their pass.
     generated_at = datetime.now(TZ)
@@ -54,7 +64,7 @@ async def export_clients_xlsx_cb(
         passes = None
 
     admin_count = sum(is_admin_meta(meta) for meta in users.values())
-    content, user_count, request_count = await asyncio.to_thread(
+    content, user_count, request_count = await run_worker(
         build_client_workbook,
         users,
         requests,
@@ -69,7 +79,7 @@ async def export_clients_xlsx_cb(
     filename = client_export_filename(generated_at)
     warning = "\nСтатусы Turnstile временно недоступны." if passes is None else ""
     await context.bot.send_document(
-        chat_id=chat.id,
+        chat_id=actor_id,
         document=InputFile(BytesIO(content), filename=filename),
         caption=(
             f"Пользователей: {user_count}, из них сотрудников: {admin_count} (включая руководителя).\n"

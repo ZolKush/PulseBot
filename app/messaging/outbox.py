@@ -30,6 +30,7 @@ from .outbox_state import (
 )
 from .payloads import deliver_payload
 from .review_delivery import complete_review_registration
+from .review_refs import OWNER_NOTICES, REVIEW_COMPLETION_TYPE, can_review
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
 
 _PROCESS_LOCK = asyncio.Lock()
@@ -40,7 +41,11 @@ MAX_RUN_SECONDS = 10.0
 def _suppression(event: dict[str, Any], meta: dict[str, Any] | None) -> str:
     kind = str(event.get("kind") or "")
     suppression = ""
-    if event.get("kind") == OUTBOX_KIND_SERVER_PROBLEM and not (
+    if (kind in OWNER_NOTICES or event["completion"].get("type") == REVIEW_COMPLETION_TYPE) and not can_review(
+        meta, owner_only=kind in OWNER_NOTICES
+    ):
+        suppression = "delivery suppressed: review permissions revoked"
+    elif kind == OUTBOX_KIND_SERVER_PROBLEM and not (
         meta and is_admin_meta(meta) and meta.get("access_state") == "approved"
     ):
         suppression = "delivery suppressed: recipient is no longer an approved admin"
@@ -108,7 +113,7 @@ async def _send(bot, uid: int, event: dict[str, Any], state: dict[str, Any], att
         )
         return recipient_state(state, status=DEAD_LETTER_STATUS, attempts=attempts, error=type(exc).__name__)
 
-    if event["completion"].get("type") != "review_card":
+    if event["completion"].get("type") != REVIEW_COMPLETION_TYPE:
         return recipient_state(state, status="delivered", attempts=attempts)
     coordinates = delivery_coordinates(message, uid)
     if coordinates is None:

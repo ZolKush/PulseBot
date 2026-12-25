@@ -5,7 +5,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from ..bot.guards import display_name_from_meta
 from ..bot.ui import clip_html, clip_html_message, format_dt_human, html_escape, pager_row
 from ..remnawave.account_state import managed
-from ..storage import authorized_users_snapshot, get_user_audit_entries, get_user_meta_copy
+from ..storage import get_user_audit_entries, get_user_meta_copy, user_page
 from ..subscriptions.connections import CONNECTION_URL_KEY
 from .staff import (
     is_admin_meta,
@@ -98,43 +98,20 @@ def users_list_kb(active_filter: str = USER_FILTER_ALL, page: int = 0) -> Inline
     buttons.extend(_filter_buttons(active_filter))
     buttons.append([InlineKeyboardButton("📣 Рассылка", callback_data="users:all")])
 
-    items: list[tuple[str, bool, bool, str, str, int, str]] = []
-    for k, meta in authorized_users_snapshot(
-        fields=(
-            "user_id",
-            "first_name",
-            "last_name",
-            "nickname",
-            "username",
-            "role",
-            "access_state",
-            "enabled",
-            "admin_level",
-            "service_tier",
-            "is_paid",
-        )
-    ).items():
-        try:
-            uid = int(meta.get("user_id", k))
-        except (TypeError, ValueError, OverflowError):
-            continue
+    def order(meta: dict[str, Any]) -> tuple[int, str, int] | None:
         if not _passes_filter(meta, active_filter):
-            continue
-        name = display_name_from_meta(meta)
-        role = str(meta.get("role", "user"))
-        tier = str(meta.get("service_tier") or "basic")
-        enabled = bool(meta.get("enabled", True))
-        is_paid = bool(meta.get("is_paid", False))
-        items.append((role, enabled, is_paid, tier, name.lower(), uid, name))
+            return None
+        return (0 if meta.get("role") == "admin" else 1, display_name_from_meta(meta).lower(), int(meta["user_id"]))
 
-    items.sort(key=lambda x: (0 if x[0] == "admin" else 1, x[4], x[5]))
-
-    total_pages = max(1, (len(items) + USERS_PAGE_SIZE - 1) // USERS_PAGE_SIZE)
-    page = max(0, min(int(page), total_pages - 1))
-    page_items = items[page * USERS_PAGE_SIZE : (page + 1) * USERS_PAGE_SIZE]
-
+    page_items, _, page, total_pages = user_page(active_filter, int(page), USERS_PAGE_SIZE, order)
     row: list[InlineKeyboardButton] = []
-    for role, enabled, is_paid, tier, _, uid, name in page_items:
+    for meta in page_items:
+        uid = int(meta["user_id"])
+        role = meta.get("role")
+        enabled = meta.get("enabled", True)
+        is_paid = meta.get("is_paid", False)
+        tier = meta.get("service_tier")
+        name = display_name_from_meta(meta)
         prefix = ""
         if not enabled:
             prefix += "⛔ "

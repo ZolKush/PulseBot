@@ -94,22 +94,24 @@ class UnitOfWork:
             self.rollback()
         self._closed = True
 
-    def commit(self) -> None:
+    def commit(self, changes: Mapping[str, Any] | None = None) -> None:
         snapshot = self._require_active()
         if self._rolled_back:
             raise RuntimeError("Unit of Work has already been rolled back")
         if self._committed:
             raise RuntimeError("Unit of Work has already been committed")
-        changes = self._changes()
+        if changes is None:
+            changes = self._changes()
         try:
             self._snapshot = self.backend.commit(base_revision=snapshot.revision, changes=changes, previous=snapshot)
-        except CommittedTransactionError:
+        except CommittedTransactionError as error:
+            self._snapshot = error.snapshot
             self._committed = True
             raise
         self._committed = True
 
-    async def commit_async(self) -> None:
-        await run_worker(self.commit)
+    async def commit_async(self, changes: Mapping[str, Any]) -> None:
+        await run_worker(self.commit, changes)
 
     def rollback(self) -> None:
         self._require_active()

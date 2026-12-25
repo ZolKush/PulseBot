@@ -93,7 +93,7 @@ async def test_only_approved_users_can_open_one_ticket_at_a_time(isolated_storag
     results = await asyncio.gather(_create_test_ticket(), _create_test_ticket(), return_exceptions=True)
     assert sum(isinstance(result, dict) for result in results) == 1
     assert [str(error) for error in results if isinstance(error, TicketFlowError)] == ["open_ticket_exists"]
-    assert len(storage.ticket_summaries_snapshot()) == 1
+    assert storage.ticket_page(1, 0, 10)[0].total == 1
 
 
 @pytest.mark.asyncio
@@ -133,14 +133,14 @@ async def test_ticket_confirmation_and_transfer_preserve_history_and_recheck_sta
     details = {"ticket_subject": "Тест", "ticket_text": "Описание проблемы", "ticket_urgency": "p3"}
     context.user_data.update(details)
     await ticket_confirm(update, context)
-    assert storage.ticket_summaries_snapshot() == {}
+    assert not storage.ticket_creations_snapshot()
     assert storage.outbox_snapshot() == []
     await seed_user(_admin(1))
     await seed_user(_admin(2))
     context.user_data.update(details)
     await ticket_confirm(update, context)
     assert "ticket_send_in_progress" not in context.user_data
-    assert "messages" not in storage.ticket_summaries_snapshot()["1"]
+    assert "messages" not in storage.ticket_page(1, 0, 10)[0].items[0]
     await ticket_take_cb(*_callback_update(1, "ticket:take:1"))
     assert storage.get_ticket_copy(1)["assignee_id"] == 1
     update, context = _callback_update(1, "ticket:transfer_to:1:2")

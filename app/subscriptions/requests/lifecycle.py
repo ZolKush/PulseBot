@@ -11,12 +11,12 @@ from ...bot.ui import clip_html, html_escape
 from ...messaging.review_sync import sync_service_review_messages
 from ...remnawave.account_state import cache_of, managed, panel_status, user_changes_available, uses_panel
 from ...runtime.logging import logger
-from ...storage import UserData, update_user_data
+from ...storage import UserData, lifecycle_candidates, product_settings_snapshot, update_user_data
 from ..connections import trial_access_expired
 from ..policy import subscription_price
 from . import state
 from .eligibility import is_paid_subscriber
-from .operations import owner_meta_from_config, queue_message
+from .operations import queue_message
 from .views import payment_profile_ready, payment_target, render_payment_template, renewal_markup
 
 
@@ -73,8 +73,9 @@ def _roll_billing_period(
     *,
     current_time,
     counters: dict[str, int],
+    owner_id: str | None,
 ) -> None:
-    owner = owner_meta_from_config(config)
+    owner = config.authorized_users.get(owner_id) if owner_id else None
     settings = config.product_settings
     current_end = state.parse_datetime(settings.get("current_period_end"))
     next_end = state.parse_datetime(settings.get("next_period_end"))
@@ -131,11 +132,13 @@ def _roll_billing_period(
 
 def _release_stale_claims(
     config: UserData,
+    candidates: tuple[str, ...],
     *,
     current_time,
 ) -> list[int]:
     released: list[int] = []
-    for request_id, request in list(config.service_requests.items()):
+    for request_id in candidates:
+        request = config.service_requests.get(request_id)
         if not isinstance(request, dict) or request.get("status") != "awaiting_link":
             continue
         claimed_at = state.parse_datetime(request.get("claimed_at"))
@@ -164,12 +167,14 @@ def _release_stale_claims(
 
 def _process_subscribers(
     config: UserData,
+    candidates: tuple[str, ...],
     *,
     current_time,
 ) -> tuple[int, int]:
     reminders = expired = 0
     settings = config.product_settings
-    for key, current in list(config.authorized_users.items()):
+    for key in candidates:
+        current = config.authorized_users.get(key)
         if not isinstance(current, dict) or not is_paid_subscriber(current):
             continue
         end = state.parse_datetime(current.get("subscription_end_at"))
@@ -266,11 +271,13 @@ def _process_subscribers(
 
 def _process_expired_trials(
     config: UserData,
+    candidates: tuple[str, ...],
     *,
     current_time,
 ) -> int:
     expired = 0
-    for key, current in list(config.authorized_users.items()):
+    for key in candidates:
+        current = config.authorized_users.get(key)
         if (
             not isinstance(current, dict)
             or current.get("role") == "admin"
@@ -315,6 +322,17 @@ async def subscription_lifecycle_job(
 ) -> None:
     current_time = state.now()
 
+    def candidates():
+        subscribers, trials, claims, owner = lifecycle_candidates()
+        cutoff = current_time + timedelta(days=3)
+        paid = tuple(k for k, raw in subscribers.items() if (end := state.parse_datetime(raw)) and end <= cutoff)
+        expired = tuple(k for k, raw in trials.items() if (end := state.parse_datetime(raw)) and end <= current_time)
+        return paid, expired, claims, owner
+
+    period_end = state.parse_datetime(product_settings_snapshot().get("current_period_end"))
+    if (period_end is None or period_end > current_time + timedelta(days=7)) and not any(candidates()[:3]):
+        return
+
     def tick(config: UserData) -> tuple[dict[str, int], list[int]]:
         counters = {
             "reminders": 0,
@@ -323,22 +341,27 @@ async def subscription_lifecycle_job(
             "released": 0,
             "period_rollover": 0,
         }
+        paid, trials, claims, owner = candidates()
         _roll_billing_period(
             config,
+            owner_id=owner,
             current_time=current_time,
             counters=counters,
         )
         released_request_ids = _release_stale_claims(
             config,
+            claims,
             current_time=current_time,
         )
         counters["released"] = len(released_request_ids)
         counters["reminders"], counters["expired"] = _process_subscribers(
             config,
+            paid,
             current_time=current_time,
         )
         counters["trials_expired"] = _process_expired_trials(
             config,
+            trials + paid,
             current_time=current_time,
         )
         return counters, released_request_ids

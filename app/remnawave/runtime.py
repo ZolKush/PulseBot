@@ -78,7 +78,12 @@ class Integration:
             await self.client.close()
 
     async def sync_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self.storage_ready or self.sync.lock.locked():
+        if not self.storage_ready:
+            return
+        # A long payment or webhook batch can straddle the scheduled tick.
+        # The next free queue tick retries it unless a full sync already succeeded.
+        self.sync.full_pending = True
+        if self.sync.lock.locked():
             return
         async with self.sync.lock:
             if self.paused or time.monotonic() < self.sync.recheck_at:
@@ -93,8 +98,8 @@ class Integration:
         if not self.storage_ready or self.paused or self.sync.lock.locked():
             return
         async with self.sync.lock:
-            if not self.sync.connected:
-                if not self.sync.ready_to_probe():
+            if not self.sync.connected or self.sync.full_pending:
+                if time.monotonic() < self.sync.recheck_at:
                     return
                 try:
                     await self.sync.full()

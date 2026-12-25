@@ -1,5 +1,7 @@
 """Persistence failures shared by SQLite runtime and split JSON source tools."""
 
+from .snapshots import BackendSnapshot
+
 
 class PersistenceError(RuntimeError):
     """Base class for persistence failures."""
@@ -14,12 +16,12 @@ class StorageConflictError(PersistenceError):
 
 
 class CommittedTransactionError(PersistenceError):
-    """A transaction committed durably but its result could not be reloaded."""
+    """The caller must publish the committed snapshot even if a later hook failed."""
 
-    def __init__(self, transaction_id: str) -> None:
-        self.transaction_id = transaction_id
+    def __init__(self, snapshot: BackendSnapshot) -> None:
+        self.snapshot = snapshot
         super().__init__(
-            f"transaction {transaction_id} is durably committed but its result could not be reloaded; "
+            f"transaction {snapshot.transaction_id} is durably committed but a later step failed; "
             "the mutation must not be retried"
         )
 

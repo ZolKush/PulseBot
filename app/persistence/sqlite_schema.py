@@ -6,6 +6,10 @@ import sqlite3
 
 from .layout import ZABBIX_ALERTS_STORE
 
+ACTIVE_RECIPIENT_INDEX = (
+    "CREATE INDEX IF NOT EXISTS outbox_incomplete_event_idx ON outbox_recipients(event_key) "
+    "WHERE status IS NULL OR status NOT IN ('terminal','delivered')"
+)
 SCHEMA_VERSION = 1
 DATABASE_FILENAME = "maintbot.sqlite3"
 
@@ -73,6 +77,7 @@ def create_schema(connection: sqlite3.Connection) -> None:
         "ON DELETE CASCADE, recipient_key TEXT NOT NULL, status TEXT, next_attempt_at TEXT, "
         "payload TEXT NOT NULL, PRIMARY KEY(event_key, recipient_key))"
     )
+    connection.execute(ACTIVE_RECIPIENT_INDEX)
     connection.execute("CREATE INDEX outbox_recipients_due_idx ON outbox_recipients(status, next_attempt_at)")
     connection.execute(
         "CREATE TABLE audit_events (position INTEGER PRIMARY KEY CHECK(position>=0), payload TEXT NOT NULL)"

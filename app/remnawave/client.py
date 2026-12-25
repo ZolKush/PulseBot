@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from .models import APIModel, CreateUser, DeviceTotal, HwidSettings, PanelUser, SubscriptionSettings, UsersPage, utc_iso
 
 PAGE_SIZE = 250
+MAX_CONNECTIONS = 4
 _MAX_PAGES = 4000
 _RESPONSE_LIMIT = 8 * 1024 * 1024
 Model = TypeVar("Model", bound=APIModel)
@@ -56,12 +57,14 @@ class PanelClient:
         self.timeout = timeout
         self.latency_ms: int | None = None
         self._not_before = 0.0
-        self._connections = asyncio.Semaphore(4)
+        self._connections = asyncio.Semaphore(MAX_CONNECTIONS)
         self._http = httpx.AsyncClient(
             base_url=base_url,
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
             timeout=timeout,
-            limits=httpx.Limits(max_connections=4, max_keepalive_connections=4, keepalive_expiry=30),
+            limits=httpx.Limits(
+                max_connections=MAX_CONNECTIONS, max_keepalive_connections=MAX_CONNECTIONS, keepalive_expiry=30
+            ),
             trust_env=False,
             transport=transport,
         )

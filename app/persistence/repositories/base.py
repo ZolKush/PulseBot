@@ -10,28 +10,35 @@ from typing import Any
 class MappingRepository:
     def __init__(self, data: Mapping[str, Any]) -> None:
         # Values belong to the immutable snapshot. Only get/export expose copies.
-        self._items: dict[str, Any] = dict(data)
+        self._items: Mapping[str, Any] = data
+        self._private: dict[str, Any] | None = None
+
+    def _writable(self) -> dict[str, Any]:
+        if self._private is None:
+            self._private = dict(self._items)
+            self._items = self._private
+        return self._private
 
     def get(self, key: str | int) -> Any | None:
         value = self._items.get(str(key))
         return copy.deepcopy(value)
 
     def put(self, key: str | int, value: Any) -> None:
-        self._items[str(key)] = copy.deepcopy(value)
+        self._writable()[str(key)] = copy.deepcopy(value)
 
     def remove(self, key: str | int) -> Any | None:
-        value = self._items.pop(str(key), None)
+        value = self._writable().pop(str(key), None)
         return copy.deepcopy(value)
 
     def replace(self, values: Mapping[str, Any]) -> None:
         if values != self._items:
-            self._items = copy.deepcopy(dict(values))
+            self._items = self._private = copy.deepcopy(dict(values))
 
     def changed(self, original: Any) -> bool:
         return self._items != original
 
     def export(self) -> dict[str, Any]:
-        return copy.deepcopy(self._items)
+        return copy.deepcopy(dict(self._items))
 
 
 class IndexedRepository(MappingRepository):

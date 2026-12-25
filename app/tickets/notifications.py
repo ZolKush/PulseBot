@@ -12,6 +12,7 @@ from ..messaging.payloads import message_payload
 from ..storage import (
     ImportantData,
     enqueue_important_outbox,
+    get_ticket_copy,
     get_user_meta_copy,
     make_outbox_event,
     update_important_data,
@@ -95,6 +96,10 @@ def _queue_ticket_attachment(
 async def queue_ticket_attachments(ticket_id: int, viewer_id: int) -> None:
     """Replay retained attachments to an authorized viewer through bounded delivery."""
 
+    current = get_ticket_copy(ticket_id)
+    if not current or not any(isinstance(item.get("attachment"), dict) for item in _ticket_messages(current)):
+        return
+
     def enqueue(config: ImportantData) -> None:
         ticket = config.tickets.get(str(ticket_id))
         meta = get_user_meta_copy(viewer_id)
@@ -133,9 +138,15 @@ def _queue_admin_full_notifications(
     kind: str,
     attachment_limit: int = 1,
 ) -> None:
-    attachments = [
-        dict(item["attachment"]) for item in _ticket_messages(ticket) if isinstance(item.get("attachment"), dict)
-    ][-max(0, attachment_limit) :]
+    attachments = []
+    if attachment_limit > 0:
+        for item in reversed(_ticket_messages(ticket)):
+            raw_attachment = item.get("attachment")
+            if isinstance(raw_attachment, dict):
+                attachments.append(dict(raw_attachment))
+                if len(attachments) == attachment_limit:
+                    break
+        attachments.reverse()
     for admin_id in admin_ids:
         _queue_ticket_text(
             config,

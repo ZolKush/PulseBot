@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -13,7 +14,7 @@ from ...bot.ui import context_data, format_dt_human
 from ...config import TZ
 from ...runtime.dates import parse_input_datetime as parse_local
 from ...runtime.dates import parse_iso_datetime
-from ...storage import get_user_meta_copy
+from ...storage import get_user_meta_copy, matching_records
 
 PRODUCT_INPUT, PRODUCT_CONFIRM = range(2)
 REQUEST_CLAIM_TIMEOUT = timedelta(minutes=15)
@@ -59,8 +60,8 @@ def datetime_text(value: object) -> str:
     return format_dt_human(value, empty="не указана")
 
 
-def activation_in_progress(requests: dict[str, dict[str, Any]], user_id: int) -> bool:
-    return any(row.get("status") == ACTIVATION_PENDING and row.get("user_id") == user_id for row in requests.values())
+def activation_in_progress(requests: Mapping[str, dict[str, Any]], user_id: int) -> bool:
+    return any(row.get("status") == ACTIVATION_PENDING for _, row in matching_records(requests, "user_id", user_id))
 
 
 def actor_meta(update: Update) -> dict[str, Any] | None:

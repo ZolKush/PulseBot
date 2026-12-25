@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import json
@@ -9,13 +10,14 @@ import json
 # Trusted local state uses PTB's pinned bot-aware codec.
 import pickle  # nosec B403
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 from telegram.ext import BasePersistence
 from telegram.ext._picklepersistence import _BotPickler, _BotUnpickler
 
-from ..persistence.workers import run_worker
+from ..persistence.workers import await_completion, run_worker
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS telegram_data ("
@@ -26,6 +28,21 @@ _SCHEMA = (
     "PRIMARY KEY (handler, conversation_key))",
     "CREATE TABLE IF NOT EXISTS telegram_migrations (name TEXT PRIMARY KEY)",
 )
+_UPSERT_DATA = (
+    "INSERT INTO telegram_data(kind, entity_key, payload) VALUES (?, ?, ?) "
+    "ON CONFLICT(kind, entity_key) DO UPDATE SET payload=excluded.payload "
+    "WHERE telegram_data.payload != excluded.payload"
+)
+_UPSERT_CONVERSATION = (
+    "INSERT INTO telegram_conversations(handler, conversation_key, payload) VALUES (?, ?, ?) "
+    "ON CONFLICT(handler, conversation_key) DO UPDATE SET payload=excluded.payload "
+    "WHERE telegram_conversations.payload != excluded.payload"
+)
+_DELETE_DATA = "DELETE FROM telegram_data WHERE kind=? AND entity_key=?"
+_DELETE_CONVERSATION = "DELETE FROM telegram_conversations WHERE handler=? AND conversation_key=?"
+_BATCH_SIZE = 100
+_DELETE = object()
+_Change = tuple[str, str, str, object]
 
 
 class SQLitePersistence(BasePersistence[dict, dict, dict]):
@@ -39,18 +56,38 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
     def __init__(self, database_path: str | Path, *, update_interval: float = 60) -> None:
         super().__init__(update_interval=update_interval)
         self.database_path = Path(database_path)
+        self._schema_lock = threading.Lock()
+        self._schema_ready = False
+        self._writer = asyncio.Lock()
+        self._pending: tuple[list[_Change], asyncio.Task[None]] | None = None
+        self._batches: set[asyncio.Task[None]] = set()
 
     def _connect(self) -> sqlite3.Connection:
-        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        # Startup reads can run on different workers. Publish readiness only after
+        # creating all tables so another call can retry failed initialization.
+        with self._schema_lock:
+            if not self._schema_ready:
+                self.database_path.parent.mkdir(parents=True, exist_ok=True)
+                connection = self._open()
+                try:
+                    with connection:
+                        connection.execute("BEGIN IMMEDIATE")
+                        for statement in _SCHEMA:
+                            connection.execute(statement)
+                    with contextlib.suppress(OSError):
+                        self.database_path.chmod(0o600)
+                    self._schema_ready = True
+                    return connection
+                except BaseException:
+                    connection.close()
+                    raise
+        return self._open()
+
+    def _open(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.database_path, timeout=5)
         try:
             connection.execute("PRAGMA synchronous=EXTRA")
             connection.execute("PRAGMA foreign_keys=ON")
-            with connection:
-                for statement in _SCHEMA:
-                    connection.execute(statement)
-            with contextlib.suppress(OSError):
-                self.database_path.chmod(0o600)
             return connection
         except BaseException:
             connection.close()
@@ -72,19 +109,6 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
             ).fetchall()
         return {key: self._decode(payload) for key, payload in rows}
 
-    def _write_data(self, kind: str, key: str, data: object) -> None:
-        payload = self._encode(data)
-        with contextlib.closing(self._connect()) as connection, connection:
-            connection.execute(
-                "INSERT INTO telegram_data(kind, entity_key, payload) VALUES (?, ?, ?) "
-                "ON CONFLICT(kind, entity_key) DO UPDATE SET payload=excluded.payload",
-                (kind, key, payload),
-            )
-
-    def _drop_data(self, kind: str, key: str) -> None:
-        with contextlib.closing(self._connect()) as connection, connection:
-            connection.execute("DELETE FROM telegram_data WHERE kind=? AND entity_key=?", (kind, key))
-
     def _read_conversations(self, name: str) -> dict[tuple, object]:
         with contextlib.closing(self._connect()) as connection:
             rows = connection.execute(
@@ -92,20 +116,39 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
             ).fetchall()
         return {tuple(json.loads(key)): self._decode(payload) for key, payload in rows}
 
-    def _write_conversation(self, name: str, key: tuple, state: object | None) -> None:
-        encoded_key = json.dumps(key, separators=(",", ":"), ensure_ascii=True)
-        payload = self._encode(state) if state is not None else None
+    def _commit_batch(self, changes: list[_Change]) -> None:
+        # Serialize PTB's private snapshots before taking the shared SQLite write lock.
+        commands = [
+            (sql, (kind, key) if data is _DELETE else (kind, key, self._encode(data)))
+            for sql, kind, key, data in changes
+        ]
         with contextlib.closing(self._connect()) as connection, connection:
-            if state is None:
-                connection.execute(
-                    "DELETE FROM telegram_conversations WHERE handler=? AND conversation_key=?", (name, encoded_key)
-                )
-            else:
-                connection.execute(
-                    "INSERT INTO telegram_conversations(handler, conversation_key, payload) VALUES (?, ?, ?) "
-                    "ON CONFLICT(handler, conversation_key) DO UPDATE SET payload=excluded.payload",
-                    (name, encoded_key, payload),
-                )
+            connection.execute("BEGIN IMMEDIATE")
+            for sql, parameters in commands:
+                connection.execute(sql, parameters)
+
+    async def _write_batch(self, changes: list[_Change]) -> None:
+        # Allow sibling updates to join even with an eager asyncio task factory.
+        await asyncio.sleep(0)
+        async with self._writer:
+            if self._pending is not None and self._pending[0] is changes:
+                self._pending = None
+            await run_worker(self._commit_batch, changes)
+
+    async def _enqueue(self, sql: str, kind: str, key: str, data: object = _DELETE) -> None:
+        # PTB gathers writes concurrently. Join a batch until its worker starts,
+        # then wait for the same commit (or rollback) as every other caller.
+        change = (sql, kind, key, data)
+        if self._pending is None or len(self._pending[0]) >= _BATCH_SIZE:
+            changes = [change]
+            task = asyncio.create_task(self._write_batch(changes))
+            self._batches.add(task)
+            task.add_done_callback(self._batches.discard)
+            self._pending = changes, task
+        else:
+            changes, task = self._pending
+            changes.append(change)
+        await await_completion(task)
 
     async def get_user_data(self) -> dict[int, dict]:
         return {int(key): value for key, value in (await run_worker(self._read_data, "user")).items()}
@@ -123,25 +166,29 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
         return await run_worker(self._read_conversations, name)
 
     async def update_user_data(self, user_id: int, data: dict) -> None:
-        await run_worker(self._write_data, "user", str(user_id), data)
+        await self._enqueue(_UPSERT_DATA, "user", str(user_id), data)
 
     async def update_chat_data(self, chat_id: int, data: dict) -> None:
-        await run_worker(self._write_data, "chat", str(chat_id), data)
+        await self._enqueue(_UPSERT_DATA, "chat", str(chat_id), data)
 
     async def update_bot_data(self, data: dict) -> None:
-        await run_worker(self._write_data, "bot", "0", data)
+        await self._enqueue(_UPSERT_DATA, "bot", "0", data)
 
     async def update_callback_data(self, data: Any) -> None:
-        await run_worker(self._write_data, "callback", "0", data)
+        await self._enqueue(_UPSERT_DATA, "callback", "0", data)
 
     async def update_conversation(self, name: str, key: tuple, new_state: object | None) -> None:
-        await run_worker(self._write_conversation, name, key, new_state)
+        encoded_key = json.dumps(key, separators=(",", ":"), ensure_ascii=True)
+        if new_state is None:
+            await self._enqueue(_DELETE_CONVERSATION, name, encoded_key)
+        else:
+            await self._enqueue(_UPSERT_CONVERSATION, name, encoded_key, new_state)
 
     async def drop_user_data(self, user_id: int) -> None:
-        await run_worker(self._drop_data, "user", str(user_id))
+        await self._enqueue(_DELETE_DATA, "user", str(user_id))
 
     async def drop_chat_data(self, chat_id: int) -> None:
-        await run_worker(self._drop_data, "chat", str(chat_id))
+        await self._enqueue(_DELETE_DATA, "chat", str(chat_id))
 
     async def refresh_user_data(self, user_id: int, user_data: dict) -> None:
         """A single bot process owns the in-memory PTB context between updates."""
@@ -156,7 +203,12 @@ class SQLitePersistence(BasePersistence[dict, dict, dict]):
         del bot_data
 
     async def flush(self) -> None:
-        """Every update commits durably; Application.stop awaits those updates."""
+        """Drain all submitted work, including any batches queued behind a failure."""
+        if self._batches:
+            results = await await_completion(asyncio.gather(*self._batches, return_exceptions=True))
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
 
 
 def build_sqlite_persistence(database_path: str | Path) -> SQLitePersistence:

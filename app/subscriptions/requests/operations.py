@@ -14,6 +14,7 @@ from ...storage import (
     append_audit_entry,
     enqueue_user_outbox,
     make_outbox_event,
+    matching_records,
     next_service_request_id,
 )
 from ...users.staff import (
@@ -35,9 +36,7 @@ from . import state
 
 def approved_admin_ids(config: UserData) -> list[int]:
     result: list[int] = []
-    for key, meta in config.authorized_users.items():
-        if not isinstance(meta, dict) or meta.get("role") != "admin":
-            continue
+    for key, meta in matching_records(config.authorized_users, "role", "admin"):
         if meta.get("access_state") != "approved" or not bool(meta.get("enabled", True)):
             continue
         with contextlib.suppress(TypeError, ValueError):
@@ -46,7 +45,7 @@ def approved_admin_ids(config: UserData) -> list[int]:
 
 
 def owner_meta_from_config(config: UserData) -> dict[str, Any] | None:
-    for meta in config.authorized_users.values():
+    for _, meta in matching_records(config.authorized_users, "admin_level", "owner"):
         if isinstance(meta, dict) and is_owner_meta(meta):
             return meta
     return None
@@ -81,10 +80,8 @@ def find_active_request(
     user_id: int,
     kind: str,
 ) -> dict[str, Any] | None:
-    for request in config.service_requests.values():
-        if not isinstance(request, dict):
-            continue
-        if int(request.get("user_id", 0) or 0) != user_id or request.get("kind") != kind:
+    for _, request in matching_records(config.service_requests, "user_id", user_id):
+        if request.get("kind") != kind:
             continue
         if request.get("status") in state.ACTIVE_REQUEST_STATUSES:
             return request
@@ -133,10 +130,8 @@ def cancel_active_requests(
     kinds: set[str] | None = None,
 ) -> int:
     cancelled = 0
-    for key, request in list(config.service_requests.items()):
-        if not isinstance(request, dict):
-            continue
-        if int(request.get("user_id", 0) or 0) != user_id or request.get("status") not in state.ACTIVE_REQUEST_STATUSES:
+    for key, request in matching_records(config.service_requests, "user_id", user_id):
+        if request.get("status") not in state.ACTIVE_REQUEST_STATUSES:
             continue
         if request.get("status") == state.ACTIVATION_PENDING:
             continue
@@ -375,9 +370,7 @@ def _activate_payment(
 def _cancel_pending_expiry_notices(config: UserData, user_id: int) -> None:
     """Withdraw obsolete expiry notices in the payment activation transaction."""
     uid_text = str(user_id)
-    for event_id, event in list(config.outbox.items()):
-        if event.get("kind") != "subscription_expired":
-            continue
+    for event_id, event in list(matching_records(config.outbox, "kind", "subscription_expired")):
         recipients = event.get("recipients") or {}
         recipient = recipients.get(uid_text)
         if not isinstance(recipient, dict) or recipient.get("status") not in {"pending", "dead_letter"}:

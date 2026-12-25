@@ -23,7 +23,7 @@ from app.persistence.io import encode_json, sha256_bytes
 from app.persistence.layout import LAYOUT_FILE, STORE_SPECS, default_store_data
 from app.persistence.migrate_sqlite import migrate_to_sqlite
 from app.persistence.startup import prepare_storage
-from tests.product_support import _user, seed_user
+from tests.product_support import _admin, _user, seed_user
 
 
 def test_fresh_container_storage_is_initialized_once(tmp_path: Path) -> None:
@@ -286,6 +286,7 @@ async def test_outbox_limits_due_work_and_respects_changes_during_send(isolated_
 
 @pytest.mark.asyncio
 async def test_review_registration_retries_after_restart_without_resend(isolated_storage, monkeypatch):
+    await seed_user(_admin(42))
     event = storage.make_outbox_event(
         kind="review", recipient_ids=[42], payload=message_payload("review"), completion={"type": "review_card"}
     )

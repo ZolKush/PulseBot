@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,12 +32,12 @@ class UpdateAborted(Exception):
 
 @dataclass
 class UserData:
-    authorized_users: dict[str, dict[str, Any]] = field(default_factory=dict)
-    outbox: dict[str, dict[str, Any]] = field(default_factory=dict)
+    authorized_users: MutableMapping[str, dict[str, Any]] = field(default_factory=dict)
+    outbox: MutableMapping[str, dict[str, Any]] = field(default_factory=dict)
     request_seq: int = 0
-    service_requests: dict[str, dict[str, Any]] = field(default_factory=dict)
+    service_requests: MutableMapping[str, dict[str, Any]] = field(default_factory=dict)
     product_settings: dict[str, Any] = field(default_factory=normalize_product_settings)
-    audit_log: list[dict[str, Any]] = field(default_factory=list)
+    audit_log: MutableSequence[dict[str, Any]] = field(default_factory=list)
 
     @staticmethod
     def _normalize_user(meta: dict[str, Any]) -> dict[str, Any]:
@@ -161,10 +162,10 @@ class UserData:
 @dataclass
 class ImportantData:
     tickets_seq: int = 0
-    tickets: dict[str, Any] = field(default_factory=dict)
+    tickets: MutableMapping[str, dict[str, Any]] = field(default_factory=dict)
     maintenance: dict[str, Any] = field(default_factory=dict)
     scheduled_maintenance: dict[str, Any] = field(default_factory=dict)
-    outbox: dict[str, dict[str, Any]] = field(default_factory=dict)
+    outbox: MutableMapping[str, dict[str, Any]] = field(default_factory=dict)
     zabbix_alerts: dict[str, Any] = field(default_factory=dict)
 
 
