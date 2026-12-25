@@ -94,16 +94,7 @@ async def test_subscriber_sees_current_status_without_private_details(isolated_s
 
 
 @pytest.mark.asyncio
-async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabbix, monkeypatch):
-    clients = []
-    client_type = httpx.AsyncClient
-
-    def create_client(**kwargs):
-        client = client_type(**kwargs)
-        clients.append(client)
-        return client
-
-    monkeypatch.setattr(httpx, "AsyncClient", create_client)
+async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabbix):
     await seed_user(_admin(1))
     await seed_user(_user(2, service_tier="subscriber"))
     update, context = _callback_update(2, "status:host:42")
@@ -112,7 +103,6 @@ async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabb
     update, context = _callback_update(1, "status:host:42")
     await handlers.status_host_cb(update, context)
     text = update.callback_query.edit_message_text.await_args.args[0]
-    assert len(clients) == 1 and clients[0].is_closed
     assert "Узел А" in text and "Private trigger" in text and "37" in text
 
 

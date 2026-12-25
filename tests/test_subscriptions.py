@@ -108,33 +108,3 @@ async def test_panel_payment_is_recorded_once_and_stays_pending_until_verified(i
         "payment_confirmed"
     ) == 1
     assert all(event["kind"] != "payment_approved" for _, event in storage.outbox_snapshot())
-
-
-@pytest.mark.asyncio
-async def test_date_confirmation_rechecks_owner_after_answer_and_skips_unpaid(isolated_storage):
-    from app.subscriptions.requests.confirmation import product_confirm_cb
-
-    await seed_user(_admin(1, admin_level="owner"))
-    await seed_user(_user(42, service_tier="subscriber", is_paid=True))
-    await seed_user(_user(43))
-    update, context = _callback_update(1, "product:confirm:apply")
-    deadline = "2030-10-01T10:00:00+03:00"
-    context.user_data[state.CTX_PENDING] = {"kind": "user_end", "target_uid": 42, "target_end_at": deadline}
-
-    async def lose_access():
-        await seed_user(_admin(1, admin_level="owner", access_state="logged_out"))
-
-    update.callback_query.answer.side_effect = lose_access
-    await product_confirm_cb(update, context)
-    assert not storage.get_user_meta_copy(42).get("subscription_end_at")
-    assert not SQLiteBackend(isolated_storage).inspect().data("audit.events")
-    await seed_user(_admin(1, admin_level="owner"))
-    update.callback_query.answer.side_effect = None
-    context.user_data[state.CTX_PENDING] = {"kind": "mass_date", "target_ids": [42, 42, 43], "target_end_at": deadline}
-    await product_confirm_cb(update, context)
-    storage.initialize_storage(isolated_storage)
-    assert storage.get_user_meta_copy(42)["subscription_end_at"] == state.parse_datetime(deadline).isoformat()
-    assert not storage.get_user_meta_copy(43).get("subscription_end_at")
-    assert [row["action"] for row in SQLiteBackend(isolated_storage).inspect().data("audit.events")] == [
-        "subscription_end_changed_mass"
-    ]

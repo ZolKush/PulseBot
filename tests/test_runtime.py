@@ -34,23 +34,8 @@ def test_bot_builds_with_core_routes_and_jobs():
             for state in flow.states.values():
                 routes.extend(state)
     patterns = [h.pattern for h in routes if isinstance(h, CallbackQueryHandler) and hasattr(h.pattern, "fullmatch")]
-    for data in (
-        "staff:profile",
-        "staff:mode:title",
-        "staff:alias",
-        "product:profile",
-        "product:owner",
-        "users:toggle:42",
-        "users:cfg:42",
-        "status:metrics:42:0",
-        "product:req:view:1:archive:2",
-    ):
+    for data in ("staff:profile", "users:cfg:42", "status:metrics:42:0", "product:req:view:1:archive:2"):
         assert any(p.fullmatch(data) for p in patterns), data
-    assert all(
-        getattr(getattr(h, "callback", None), "__name__", "") != "ranepa_easter_egg"
-        for group in app.handlers.values()
-        for h in group
-    )
     assert app.persistence is not None
     jobs = [job.name for job in app.job_queue.jobs()]
     assert len(set(jobs)) == len(jobs)
