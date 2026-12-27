@@ -42,8 +42,9 @@ async def maint_extend_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
         clear_maintenance_context(context)
         return ConversationHandler.END
     maintenance_context(context)["maint_extend_id"] = maintenance_id
+    action = "Установка срока" if maintenance.get("indefinite") else "Продление техработ"
     await query.edit_message_text(
-        "⏳ Продление техработ.\nВведите новое время простоя в формате ЧЧ:ММ (например, 1:35):"
+        f"⏳ {action}.\nВведите время простоя от текущего момента в формате ЧЧ:ММ (например, 1:35):"
     )
     return STATE_MAINT_EXTEND
 
@@ -167,7 +168,7 @@ async def maint_cancel_end_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
     await query.edit_message_text(
         maintenance_panel_text(maintenance),
         parse_mode=ParseMode.HTML,
-        reply_markup=maintenance_control_keyboard(maintenance_id),
+        reply_markup=maintenance_control_keyboard(maintenance_id, bool(maintenance.get("indefinite"))),
     )
 
 

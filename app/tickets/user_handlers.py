@@ -9,7 +9,7 @@ from telegram import CallbackQuery, Update
 from telegram.constants import ParseMode
 from telegram.ext import ContextTypes, ConversationHandler
 
-from ..bot.guards import authorized_ids, display_name, get_user_id, is_admin, require_auth
+from ..bot.guards import display_name, get_user_id, is_admin, require_auth
 from ..bot.help import render_support_contact
 from ..bot.menu import show_main_menu
 from ..bot.ui import context_data, ui_error_text, ui_ok_text, ui_warn_text
@@ -24,7 +24,7 @@ from ..storage import (
     ticket_creations_snapshot,
 )
 from .dashboard_handlers import _show_ticket_dashboard
-from .notifications import _queue_admin_full_notifications, _queue_user_notification, queue_ticket_attachments
+from .notifications import _queue_user_notification, queue_new_ticket, queue_ticket_attachments
 from .operations import TicketFlowError, TicketQuotaReached, create_ticket, monthly_ticket_reset_at
 from .routes import (
     MAX_TICKET_SUBJECT_LEN,
@@ -297,9 +297,6 @@ async def _send_ticket(
         return ConversationHandler.END
     except TicketFlowError as error:
         _clear_ticket_ctx(context)
-        if str(error) == "no_admins":
-            await query.edit_message_text(ui_error_text("нет авторизованных администраторов."))
-            return ConversationHandler.END
         warning = (
             "у вас уже есть незакрытый тикет." if str(error) == "open_ticket_exists" else "создание тикета отменено."
         )
@@ -322,20 +319,11 @@ async def _send_ticket(
 
 
 def _queue_created(config: ImportantData, created: dict[str, Any]) -> None:
-    admin_ids = authorized_ids(role_filter="admin")
-    if not admin_ids:
-        raise TicketFlowError("no_admins")
-    _queue_admin_full_notifications(
-        config,
-        created,
-        admin_ids,
-        event_line="🆕 <b>Новый тикет ожидает исполнителя</b>",
-        kind="ticket_created_admin",
-    )
+    queue_new_ticket(config, created)
     _queue_user_notification(
         config,
         created,
-        event_line="✅ <b>Тикет создан и отправлен администраторам</b>",
+        event_line="✅ <b>Тикет добавлен в очередь поддержки</b>",
         kind="ticket_created_user",
         include_attachment=False,
     )

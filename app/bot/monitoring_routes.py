@@ -2,6 +2,8 @@
 
 from telegram.ext import Application, CallbackQueryHandler
 
+from ..monitoring.incident_handlers import PATTERN as INCIDENT_PATTERN
+from ..monitoring.incident_handlers import incident_cb
 from ..monitoring.status.handlers import (
     status_alert_issues_cb,
     status_host_cb,
@@ -13,6 +15,7 @@ from ..monitoring.status.handlers import (
 
 def register_monitoring_routes(application: Application) -> None:
     for callback, pattern in (
+        (incident_cb, INCIDENT_PATTERN),
         (status_hosts_cb, r"^status:hosts:[0-9]{1,9}$"),
         (status_issues_cb, r"^status:issues:[0-9]{1,9}$"),
         (status_alert_issues_cb, r"^status:alert:issues$"),

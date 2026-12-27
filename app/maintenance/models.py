@@ -10,6 +10,7 @@ MaintUrgency = Literal["urgent", "planned"]
 class Maintenance(TypedDict, total=False):
     id: str
     active: bool
+    indefinite: bool
     scope: str
     scope_label: str
     scope_fingerprint: str

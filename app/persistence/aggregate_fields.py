@@ -30,6 +30,7 @@ ACCESS_FIELDS = frozenset(
         "logged_out_at",
         "review_messages",
         "monthly_ticket_limit",
+        "notification_preferences",
     }
 )
 SUBSCRIPTION_FIELDS = frozenset(

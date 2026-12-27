@@ -7,10 +7,11 @@ from datetime import datetime
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from ...bot.text_limits import clip_plain_text
+from ...bot.text_limits import clip_plain_text, plain_chunks, utf16_length
 from ...bot.ui import btn_back, btn_home, clip_text, pager_row
 from ...config import TZ
 from ..zabbix import Host, Metric, Problem
+from .maintenance import Work
 from .metrics import METRIC_CATEGORY_LABELS, metric_categories, metric_pages, metric_sections, metric_summary
 
 Screen = tuple[str, InlineKeyboardMarkup]
@@ -88,7 +89,9 @@ def _latest_measurement(metrics: tuple[Metric, ...]) -> str:
     return "🕒 Последние данные Zabbix · время неизвестно"
 
 
-def host_list(hosts: tuple[Host, ...], problems: tuple[Problem, ...], requested: int) -> Screen:
+def host_list(
+    hosts: tuple[Host, ...], problems: tuple[Problem, ...], requested: int, work: Work | None = None
+) -> Screen:
     page, total, portion = _page(len(hosts), HOSTS_PER_PAGE, requested)
     visible = hosts[portion]
     affected = {p.host_id for p in problems if not p.suppressed}
@@ -98,6 +101,8 @@ def host_list(hosts: tuple[Host, ...], problems: tuple[Problem, ...], requested:
     buttons = []
     for host in visible:
         marker = "⚠️" if host.id in affected else "🔕" if host.id in suppressed else "✅"
+        if work and work.covers(host.id):
+            marker += f" {work.mark}"
         lines.append(f"{_host_title(host)}  {marker}")
         buttons.append(InlineKeyboardButton(_label(host.name, 50), callback_data=f"status:host:{host.id}"))
     lines.extend(["", f"Активных проблем: {len(active_events)}"])
@@ -110,15 +115,20 @@ def host_list(hosts: tuple[Host, ...], problems: tuple[Problem, ...], requested:
                 InlineKeyboardButton("⚠️ Проблемы", callback_data="status:issues:0"),
                 InlineKeyboardButton("🔄 Обновить", callback_data=f"status:hosts:{page}"),
             ],
+            [InlineKeyboardButton("🚨 Инциденты", callback_data="inc:list:0")],
             [btn_home()],
         ]
     )
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
-def host_card(host: Host, metrics: tuple[Metric, ...], problems: tuple[Problem, ...], list_page: int) -> Screen:
+def host_card(
+    host: Host, metrics: tuple[Metric, ...], problems: tuple[Problem, ...], list_page: int, work: Work | None = None
+) -> Screen:
     active = sorted((p for p in problems if not p.suppressed), key=lambda p: (-p.severity, -int(p.event_id)))
     sections = [_host_title(host)]
+    if work and work.covers(host.id):
+        sections.append(work.summary())
     if active:
         lead = active[0]
         issue = f"{_SEVERITY_MARKS[lead.severity]} {_STAFF_SEVERITIES[lead.severity]} · {_label(lead.name, 200)}"
@@ -179,10 +189,48 @@ def _staff_issue(issue: Problem, location: str) -> str:
     lines.append(status)
     if issue.cause_eventid != "0":
         lines.append(f"🔗 Симптом проблемы #{issue.cause_eventid}")
-    if issue.comment:
-        comment_limit = 180 if issue.source_host_name else 220
-        lines.append(f"💬 Комментарий: {_label(issue.comment, comment_limit)}")
     return "\n".join(lines)
+
+
+def _staff_pages(title: str, problems: tuple[Problem, ...], names: dict[str, str], host: Host | None) -> list[str]:
+    active = {issue.event_id for issue in problems if not issue.suppressed}
+    suppressed = {issue.event_id for issue in problems if issue.suppressed}
+    header = f"{title}\nАктивных: {len(active)} · 🔕 Подавленных: {len(suppressed)}"
+    pages = [header]
+    used = utf16_length(header)
+    for issue in problems:
+        location = f"#{issue.event_id}" if host else f"📍 {names[issue.host_id]} · #{issue.event_id}"
+        intro = _staff_issue(issue, location)
+        if issue.comments:
+            intro += f"\n💬 Комментарии — {len(issue.comments)}"
+        continuation = f"{header}\n\n{intro} · Продолжение"
+        fragments: list[str] = []
+        for comment in issue.comments:
+            try:
+                stamp = (
+                    datetime.fromtimestamp(comment.clock, TZ).strftime("%d.%m.%Y %H:%M:%S")
+                    if comment.clock
+                    else "Время неизвестно"
+                )
+            except (ValueError, OverflowError, OSError):
+                stamp = "Время неизвестно"
+            fragments.extend(
+                f"\n\n🕒 {stamp}\n{chunk}" for chunk in plain_chunks(comment.message, 4000 - utf16_length(continuation))
+            )
+        first = "\n\n" + intro + (fragments[0] if fragments else "")
+        if used + utf16_length(first) > 4096:
+            pages.append(header)
+            used = utf16_length(header)
+        pages[-1] += first
+        used += utf16_length(first)
+        for fragment in fragments[1:]:
+            size = utf16_length(fragment)
+            if used + size > 4096:
+                pages.append(continuation)
+                used = utf16_length(continuation)
+            pages[-1] += fragment
+            used += size
+    return pages
 
 
 def problem_notice(issue: Problem, hosts: tuple[Host, ...]) -> str:
@@ -199,28 +247,43 @@ def problem_notice(issue: Problem, hosts: tuple[Host, ...]) -> str:
 
 
 def problem_list(
-    hosts: tuple[Host, ...], problems: tuple[Problem, ...], requested: int, *, staff: bool, host: Host | None = None
+    hosts: tuple[Host, ...],
+    problems: tuple[Problem, ...],
+    requested: int,
+    *,
+    staff: bool,
+    host: Host | None = None,
+    work: Work | None = None,
 ) -> Screen:
     names = {node.id: _host_title(node) for node in hosts}
-    if not staff:
-        problems = _public_problems(hosts, problems)
-    page, total, portion = _page(len(problems), 5, requested)
     if staff:
         title = f"⚠️ Проблемы · {_host_title(host)}" if host else "⚠️ Открытые проблемы"
-        if problems:
-            active = {issue.event_id for issue in problems if not issue.suppressed}
-            suppressed = {issue.event_id for issue in problems if issue.suppressed}
-            blocks = [f"{title}\nАктивных: {len(active)} · 🔕 Подавленных: {len(suppressed)}"]
-            for issue in problems[portion]:
-                location = f"#{issue.event_id}" if host else f"📍 {names[issue.host_id]} · #{issue.event_id}"
-                blocks.append(_staff_issue(issue, location))
-        else:
-            blocks = [title, "✅ Открытых проблем нет."]
-    elif problems:
-        blocks = [f"🖥 Статус серверов\nСерверов с проблемами: {len(problems)}"]
-        blocks.extend(_public_issue(issue, names[issue.host_id]) for issue in problems[portion])
+        pages = _staff_pages(title, problems, names, host) if problems else [title + "\n\n✅ Открытых проблем нет."]
+        page, total, portion = _page(len(pages), 1, requested)
+        blocks = pages[portion]
     else:
-        blocks = [HEALTHY]
+        problems = _public_problems(hosts, problems)
+        cards = []
+        for issue in problems:
+            marked = work if work and work.covers(issue.host_id) else None
+            label = f"{marked.mark} {names[issue.host_id]}" if marked else names[issue.host_id]
+            card = _public_issue(issue, label)
+            if marked and marked.host_id:
+                card += (
+                    "\n"
+                    + ("Срочные технические работы" if marked.urgent else "Технические работы")
+                    + f" · {marked.estimate}"
+                )
+            cards.append(card)
+        if work and work.host_id and not any(work.covers(p.host_id) for p in problems):
+            cards.append(work.summary(names[work.host_id]))
+        page, total, portion = _page(len(cards), 5, requested)
+        blocks = [f"🖥 Статус серверов\nСерверов с проблемами: {len(problems)}"] if problems or work else [HEALTHY]
+        if work:
+            blocks[0] += f"\nСерверов на техработах: {1 if work.host_id else len(hosts)}"
+            if not work.host_id:
+                blocks.append(work.summary())
+        blocks.extend(cards[portion])
 
     prefix = f"status:hostissues:{host.id}:" if host else "status:issues:"
     rows = _navigation(prefix, page, total)

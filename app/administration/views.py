@@ -57,6 +57,7 @@ def administration_text(meta: dict[str, Any]) -> str:
 
 def administration_markup(meta: dict[str, Any]) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
+        [InlineKeyboardButton("🔔 Уведомления", callback_data="pref:0:home")],
         [InlineKeyboardButton("🏷 Изменить псевдоним", callback_data="administration:input:alias")],
         [
             InlineKeyboardButton("Только должность", callback_data="administration:signature:title"),

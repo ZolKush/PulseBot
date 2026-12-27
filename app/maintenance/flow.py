@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from uuid import uuid4
 
-from telegram import CallbackQuery, Update
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes, ConversationHandler
@@ -61,13 +62,13 @@ async def maint_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             result = await query.edit_message_text(
                 maintenance_panel_text(active),
                 parse_mode=ParseMode.HTML,
-                reply_markup=maintenance_control_keyboard(str(active["id"])),
+                reply_markup=maintenance_control_keyboard(str(active["id"]), bool(active.get("indefinite"))),
             )
         elif message:
             result = await message.reply_text(
                 maintenance_panel_text(active),
                 parse_mode=ParseMode.HTML,
-                reply_markup=maintenance_control_keyboard(str(active["id"])),
+                reply_markup=maintenance_control_keyboard(str(active["id"]), bool(active.get("indefinite"))),
             )
         else:
             return ConversationHandler.END
@@ -199,22 +200,79 @@ async def maint_urgency(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     if query.data not in ("maint:urgency:urgent", "maint:urgency:planned"):
         return ConversationHandler.END
-    maintenance_context(context)["maint_urgency"] = "urgent" if query.data.endswith("urgent") else "planned"
-    await query.edit_message_text("Введите ожидаемое время простоя в формате ЧЧ:ММ (например, 1:35):")
+    data = maintenance_context(context)
+    urgent = query.data.endswith("urgent")
+    data["maint_urgency"] = "urgent" if urgent else "planned"
+    data.pop("maint_duration_choice", None)
+    token = uuid4().hex
+    data["maint_choice_token"] = token
+    rows = []
+    if urgent:
+        rows.append([InlineKeyboardButton("♾ Без указания срока", callback_data=f"maint:indef:{token}")])
+    rows.append(
+        [
+            InlineKeyboardButton("⬅️ Назад", callback_data=f"maint:back:{token}"),
+            InlineKeyboardButton("🏠 Меню", callback_data="menu:home"),
+        ]
+    )
+    prompt = "Введите ожидаемое время простоя в формате ЧЧ:ММ (например, 1:35)."
+    if urgent:
+        prompt = "🚨 Срочные технические работы\n\n" + prompt + " Можно начать без указания срока."
+    await query.edit_message_text(prompt, reply_markup=InlineKeyboardMarkup(rows))
     return STATE_MAINT_DURATION
 
 
 @require_maintenance
 async def maint_duration(update: Update, context: ContextTypes.DEFAULT_TYPE):
     message = update.effective_message
-    parsed = parse_hhmm((message.text if message else "") or "")
-    if not parsed:
-        if message:
-            await message.reply_text("Некорректно. Введите ЧЧ:ММ, например 0:45 или 2:00:")
+    query = update.callback_query
+    data = maintenance_context(context)
+    replace = False
+    if query:
+        _, action, token = str(query.data).split(":")
+        if token != data.get("maint_choice_token") or data.get("maint_mode") != "announce" or "maint_scope" not in data:
+            await query.answer("Эта кнопка устарела.", show_alert=True)
+            return STATE_MAINT_DURATION
+        await query.answer()
+        if action == "back":
+            data.pop("maint_duration_choice", None)
+            await query.edit_message_text("Выберите тип работ:", reply_markup=urgency_kb())
+            return STATE_MAINT_URGENCY
+        if action == "replace" and "maint_duration_choice" in data:
+            replace = True
+            parsed = data["maint_duration_choice"]
+        elif action == "indef" and data.get("maint_urgency") == "urgent":
+            parsed = None
+        else:
+            return STATE_MAINT_DURATION
+    else:
+        parsed = parse_hhmm((message.text if message else "") or "")
+        if not parsed:
+            if message:
+                await message.reply_text("Некорректно. Введите ЧЧ:ММ, например 0:45 или 2:00:")
+            return STATE_MAINT_DURATION
+    if data.get("maint_base_scheduled_id") and not replace:
+        token = uuid4().hex
+        data["maint_choice_token"] = token
+        data["maint_duration_choice"] = parsed
+        markup = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("✅ Заменить план и начать", callback_data=f"maint:replace:{token}")],
+                [InlineKeyboardButton("❌ Отмена", callback_data="menu:home")],
+            ]
+        )
+        prompt = "⚠️ Немедленный запуск отменит существующий план техработ. Продолжить?"
+        if query:
+            await query.edit_message_text(prompt, reply_markup=markup)
+        elif message:
+            result = await message.reply_text(prompt, reply_markup=markup)
+            data["maint_panel_chat_id"] = message.chat_id
+            data["maint_panel_msg_id"] = result.message_id
+            await record_navigation_result(update, result)
         return STATE_MAINT_DURATION
 
-    hours, minutes = parsed
-    data = maintenance_context(context)
+    indefinite = parsed is None
+    hours, minutes = parsed or (0, 0)
     scope = normalize_scope(str(data.get("maint_scope", MAINT_SCOPE_ALL)))
     if scope != MAINT_SCOPE_ALL and data.get("maint_scope_fingerprint") != scope_fingerprint(scope):
         if message:
@@ -225,11 +283,14 @@ async def maint_duration(update: Update, context: ContextTypes.DEFAULT_TYPE):
     urgency = str(data.get("maint_urgency", "planned"))
     author = staff_title(update)
     author_id = get_user_id(update)
-    maintenance = build_maintenance_record(scope, urgency, hours, minutes, author_id, author, label=label)
+    maintenance = build_maintenance_record(
+        scope, urgency, hours, minutes, author_id, author, label=label, indefinite=indefinite
+    )
     maintenance_id = str(maintenance.get("id") or "")
     event, users_count, admins_count = make_maintenance_notice_event(
         author_id=author_id,
-        text=format_maintenance(scope, urgency, hours, minutes, author, label=label),
+        text=format_maintenance(scope, urgency, hours, minutes, author, label=label, indefinite=indefinite),
+        urgency=urgency,
         kind="maintenance_started",
     )
     expected_schedule_id = str(data.get("maint_base_scheduled_id") or "")
@@ -261,7 +322,7 @@ async def maint_duration(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 message_id=panel_message_id,
                 text=panel_text,
                 parse_mode=ParseMode.HTML,
-                reply_markup=maintenance_control_keyboard(maintenance_id),
+                reply_markup=maintenance_control_keyboard(maintenance_id, indefinite),
             )
             clear_maintenance_context(context)
             return ConversationHandler.END
@@ -277,7 +338,7 @@ async def maint_duration(update: Update, context: ContextTypes.DEFAULT_TYPE):
         result = await message.reply_text(
             panel_text,
             parse_mode=ParseMode.HTML,
-            reply_markup=maintenance_control_keyboard(maintenance_id),
+            reply_markup=maintenance_control_keyboard(maintenance_id, indefinite),
         )
         await record_navigation_result(update, result)
     clear_maintenance_context(context)

@@ -27,6 +27,8 @@ MAINTENANCE_CONTEXT_KEYS = (
     "maint_extend_id",
     "maint_sched_date",
     "maint_base_scheduled_id",
+    "maint_duration_choice",
+    "maint_choice_token",
 )
 
 

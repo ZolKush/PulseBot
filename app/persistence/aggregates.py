@@ -6,6 +6,7 @@ from collections.abc import MutableMapping, MutableSequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..messaging.preferences import normalize_preferences
 from ..subscriptions.policy import parse_price
 from ..users.staff import (
     STAFF_DISPLAY_TITLE,
@@ -80,6 +81,9 @@ class UserData:
             meta[key] = optional_int(meta.get(key))
         meta["review_messages"] = normalize_review_messages(meta.get("review_messages"))
         meta["monthly_ticket_limit"] = parse_monthly_ticket_limit(meta.get("monthly_ticket_limit"))
+
+        if "notification_preferences" in meta:
+            meta["notification_preferences"] = normalize_preferences(meta["notification_preferences"])
 
         is_admin = role == "admin"
         admin_level = str(meta.get("admin_level") or "admin") if is_admin else "none"

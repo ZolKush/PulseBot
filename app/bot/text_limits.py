@@ -22,6 +22,23 @@ def _prefix(text: str, budget: int) -> str:
     return text[:end]
 
 
+def plain_chunks(text: str, budget: int) -> list[str]:
+    """Split a long plain-text history without dropping whitespace or splitting UTF-16 pairs."""
+    if budget < 2:
+        raise ValueError("Text budget is too small")
+    start = used = 0
+    chunks = []
+    for pos, char in enumerate(text):
+        size = 2 if ord(char) > 0xFFFF else 1
+        if used + size > budget:
+            chunks.append(text[start:pos])
+            start = pos
+            used = 0
+        used += size
+    chunks.append(text[start:])
+    return chunks
+
+
 def clip_plain_text(text: str, limit: int) -> str:
     if utf16_length(text) <= limit:
         return text

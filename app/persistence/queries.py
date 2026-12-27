@@ -40,6 +40,10 @@ class StorageQueries:
         with self._publish_lock:
             return copy.deepcopy(self._important.zabbix_alerts)
 
+    def incident(self, key: str) -> dict[str, Any] | None:
+        with self._publish_lock:
+            return copy.deepcopy(self._important.zabbix_alerts.get("incidents", {}).get(key))
+
     def assigned_tickets(self) -> dict[str, int]:
         with self._publish_lock:
             return self._indexes.assignments.copy()

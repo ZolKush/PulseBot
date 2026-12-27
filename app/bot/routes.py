@@ -21,6 +21,8 @@ from ..access.routes import (
     cmd_owner,
     cmd_start,
 )
+from ..administration.notifications import PATTERN as PREFERENCES_PATTERN
+from ..administration.notifications import notifications_cb
 from ..administration.routes import (
     ADMINISTRATION_SETTINGS_PATTERN,
     ADMINISTRATION_SHOW_PATTERN,
@@ -118,6 +120,7 @@ def _register_administration_routes(
     conversations.append(flow)
     application.add_handler(flow)
     application.add_handler(CallbackQueryHandler(administration_show_cb, pattern=ADMINISTRATION_SHOW_PATTERN))
+    application.add_handler(CallbackQueryHandler(notifications_cb, pattern=PREFERENCES_PATTERN))
     application.add_handler(
         CallbackQueryHandler(administration_signature_mode_cb, pattern=ADMINISTRATION_SIGNATURE_PATTERN)
     )

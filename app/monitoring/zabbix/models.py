@@ -16,6 +16,13 @@ class HostOrigin(Host):
 
 
 @dataclass(frozen=True)
+class Comment:
+    clock: int
+    id: int
+    message: str
+
+
+@dataclass(frozen=True)
 class Problem:
     host_id: str
     event_id: str
@@ -24,8 +31,10 @@ class Problem:
     suppressed: bool = False
     cause_eventid: str = "0"
     name: str = ""
-    comment: str = ""
+    comments: tuple[Comment, ...] = ()
     source_host_name: str = ""
+    trigger_id: str = ""
+    clock: int = 0
 
 
 @dataclass(frozen=True)

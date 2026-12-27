@@ -16,6 +16,7 @@ async def inspect(client: ZabbixClient) -> None:
     print(f"Узлов под мониторингом: {len(hosts)}")
     problems = await client.problems(hosts)
     await client.check_trigger_access(hosts[0].id)
+    await client.check_event_access(hosts[0].id)
     print(f"Публичных проблем: {len({problem.event_id for problem in problems})}")
     print("Метрики по группам: поддерживается / всего включено (есть значение).")
     for index, host in enumerate(hosts, start=1):
@@ -30,7 +31,7 @@ async def inspect(client: ZabbixClient) -> None:
             supported = sum(metric.supported for metric in members)
             sampled = sum(metric.value is not None for metric in members)
             print(f"  {family}  {supported}/{len(members)} ({sampled})")
-    print("Чтение host.get, problem.get, trigger.get и item.get доступно.")
+    print("Чтение host.get, problem.get, trigger.get, event.get и item.get доступно.")
 
 
 async def inspect_host(client: ZabbixClient, visible_name: str) -> None:

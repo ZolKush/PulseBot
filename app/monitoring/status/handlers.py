@@ -21,6 +21,7 @@ from ...config import ZABBIX_API_TOKEN, ZABBIX_API_URL, logger
 from ...messaging.message_cleanup import record_navigation_result
 from ...storage import get_user_meta_copy
 from ..zabbix import Host, Problem, ZabbixClient, ZabbixError
+from .maintenance import current_work
 from .views import HOSTS_PER_PAGE, UNAVAILABLE, Screen, host_card, host_list, metric_list, notice, problem_list
 
 
@@ -41,6 +42,11 @@ async def _problems_for_host(
     return tuple(issue for issue in problems if issue.host_id == host_id)
 
 
+def _unavailable(retry: str) -> Screen:
+    work = current_work()
+    return notice(UNAVAILABLE + ("\n\n" + work.summary() if work else ""), retry)
+
+
 async def _load_screen(
     client: ZabbixClient,
     hosts: tuple[Host, ...],
@@ -52,11 +58,17 @@ async def _load_screen(
     category: str = "",
 ) -> Screen:
     if not hosts:
-        return notice(UNAVAILABLE, "menu:status")
+        return _unavailable("menu:status")
     if view == "hosts":
-        return host_list(hosts, await client.problems(hosts, staff=True), page)
+        return host_list(hosts, await client.problems(hosts, staff=True), page, current_work(hosts))
     if view == "issues":
-        return problem_list(hosts, await client.problems(hosts, staff=staff, comments=staff), page, staff=staff)
+        return problem_list(
+            hosts,
+            await client.problems(hosts, staff=staff, comments=staff),
+            page,
+            staff=staff,
+            work=current_work(hosts) if not staff else None,
+        )
 
     index = next((i for i, host in enumerate(hosts) if host.id == host_id), None)
     if index is None:
@@ -74,7 +86,7 @@ async def _load_screen(
         raise metrics
     if isinstance(problems, BaseException):
         raise problems
-    return host_card(host, metrics, problems, index // HOSTS_PER_PAGE)
+    return host_card(host, metrics, problems, index // HOSTS_PER_PAGE, current_work(hosts))
 
 
 async def _show(
@@ -107,7 +119,7 @@ async def _show(
         retry = "menu:status"
         if query and query.data:
             retry = "status:issues:0" if new_panel else str(query.data)
-        screen = notice(UNAVAILABLE, retry)
+        screen = _unavailable(retry)
 
     async with panel.lock:
         # Both the selection and access can change while waiting for Zabbix or Telegram.

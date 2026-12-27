@@ -180,7 +180,10 @@ def build_maintenance_flow() -> NavigableConversationHandler:
                 CallbackQueryHandler(maint_scope_page, pattern=r"^maint:scope:page:[0-9]{1,9}$"),
             ],
             STATE_MAINT_URGENCY: [CallbackQueryHandler(maint_urgency, pattern=r"^maint:urgency:(urgent|planned)$")],
-            STATE_MAINT_DURATION: [MessageHandler(PRIVATE_TEXT, maint_duration)],
+            STATE_MAINT_DURATION: [
+                CallbackQueryHandler(maint_duration, pattern=r"^maint:(?:indef|back|replace):[0-9a-f]{32}$"),
+                MessageHandler(PRIVATE_TEXT, maint_duration),
+            ],
             STATE_MAINT_EXTEND: [MessageHandler(PRIVATE_TEXT, maint_extend_duration)],
             STATE_MAINT_SCHEDULE_RANGE: [MessageHandler(PRIVATE_TEXT, maint_schedule_range)],
             STATE_MAINT_SCHEDULE_DATE: [

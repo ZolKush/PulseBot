@@ -8,7 +8,7 @@ from typing import Any, cast
 
 from ..bot.guards import checked_staff
 from ..config import TZ
-from ..storage import ImportantData, enqueue_important_outbox, get_user_meta_copy, update_important_data
+from ..storage import ImportantData, get_user_meta_copy, matching_records, update_important_data
 from ..users.staff import can_manage_maintenance_meta
 from .models import ScheduledMaintenance
 from .notifications import enqueue_maintenance_notice, make_maintenance_notice_event
@@ -20,9 +20,7 @@ from .views import maintenance_end_notice, maintenance_extend_notice, maintenanc
 def _discard_schedule_warnings(cfg: ImportantData, schedule_id: str) -> None:
     # Only one schedule can exist. Legacy warnings have no identity metadata;
     # these are also obsolete once the current schedule reaches a terminal state.
-    for event_id, event in list(cfg.outbox.items()):
-        if event.get("kind") != "maintenance_schedule_warning":
-            continue
+    for event_id, event in list(matching_records(cfg.outbox, "kind", "maintenance_schedule_warning")):
         completion = event.get("completion") or {}
         if not completion.get("schedule_id") or completion["schedule_id"] == schedule_id:
             cfg.outbox.pop(event_id, None)
@@ -30,11 +28,8 @@ def _discard_schedule_warnings(cfg: ImportantData, schedule_id: str) -> None:
 
 def _discard_active_reminders(cfg: ImportantData, maintenance_id: str) -> None:
     reminder_kind = f"maintenance_admin_reminder_{maintenance_id}"
-    cfg.outbox = {
-        event_id: pending
-        for event_id, pending in cfg.outbox.items()
-        if not (isinstance(pending, dict) and pending.get("kind") == reminder_kind)
-    }
+    for event_id, _ in list(matching_records(cfg.outbox, "kind", reminder_kind)):
+        del cfg.outbox[event_id]
 
 
 def _check_manager(author_id: object) -> None:
@@ -48,6 +43,8 @@ async def start_maintenance(
     expected_schedule_id: str,
     notice_event: dict[str, Any] | None,
 ) -> bool:
+    if maintenance.get("indefinite") and (maintenance.get("urgency") != "urgent" or maintenance.get("expected_end")):
+        return False
     if not scope_is_current(maintenance):
         return False
 
@@ -106,6 +103,8 @@ async def extend_maintenance(
             raise RuntimeError("maintenance_changed")
         now = datetime.now(TZ)
         updated = dict(current)
+        updated.pop("indefinite", None)
+        updated.pop("overdue_reminded_for", None)
         updated["duration_min"] = duration_min
         updated["expected_end"] = (now + timedelta(minutes=duration_min)).isoformat()
         updated["updated_at"] = now.isoformat()
@@ -113,7 +112,8 @@ async def extend_maintenance(
         _discard_active_reminders(cfg, str(maintenance_id))
         event, users_count, admins_count = make_maintenance_notice_event(
             author_id=author_id,
-            text=maintenance_extend_notice(updated, hours, minutes, author),
+            text=maintenance_extend_notice(updated, hours, minutes, author, first=bool(current.get("indefinite"))),
+            urgency=str(updated.get("urgency") or "planned"),
             kind="maintenance_extended",
         )
         enqueue_maintenance_notice(cfg, event)
@@ -143,6 +143,7 @@ async def end_maintenance(
             author_id=author_id,
             text=maintenance_end_notice(previous, author, ended_at=ended_at),
             kind="maintenance_ended",
+            urgency=str(previous.get("urgency") or "planned"),
         )
         cfg.maintenance = {}
         _discard_active_reminders(cfg, maintenance_id)
@@ -192,7 +193,7 @@ async def queue_active_reminder(
     maintenance_id: str,
     expected_end: str,
     checked_at: datetime,
-    event: dict[str, Any],
+    event: dict[str, Any] | None,
 ) -> bool:
     def apply(cfg: ImportantData) -> bool:
         current = cfg.maintenance if isinstance(cfg.maintenance, dict) else {}
@@ -209,7 +210,7 @@ async def queue_active_reminder(
         if checked_at <= deadline or current.get("overdue_reminded_for") == expected_end:
             return False
         cfg.maintenance = {**current, "overdue_reminded_for": expected_end}
-        enqueue_important_outbox(cfg, event)
+        enqueue_maintenance_notice(cfg, event)
         return True
 
     return await update_important_data(apply)
@@ -263,7 +264,7 @@ async def mark_schedule_thresholds(
         current["updated_at"] = updated_at.isoformat()
         cfg.scheduled_maintenance = current
         if notice_event is not None:
-            notice_event["completion"] = {"type": "maintenance_schedule_warning", "schedule_id": current["id"]}
+            notice_event["completion"].update(type="maintenance_schedule_warning", schedule_id=current["id"])
         enqueue_maintenance_notice(cfg, notice_event)
         return current
 

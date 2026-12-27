@@ -213,7 +213,15 @@ class StorageFacade(StorageQueries):
             updated = dict(state)
 
             def commit() -> None:
-                removed, tx_id = deliveries.save(backend, self._revision, source, event_id, uid, updated)
+                removed, tx_id = deliveries.save(
+                    backend,
+                    self._revision,
+                    source,
+                    event_id,
+                    uid,
+                    updated,
+                    retain=source == "important" and event["kind"] == "incident_open",
+                )
                 with self._publish_lock:
                     if source == "user" and event["completion"].get("type") == "review_card":
                         for receipt, active in ((expected[1], False), (updated, True)):

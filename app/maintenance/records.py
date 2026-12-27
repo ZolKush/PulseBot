@@ -20,10 +20,17 @@ def build_maintenance_record(
     author_name: str,
     *,
     label: str = "",
+    indefinite: bool = False,
 ) -> dict[str, Any]:
     now = datetime.now(TZ)
+    if indefinite and urgency != "urgent":
+        raise ValueError("Only urgent maintenance can have no deadline")
     duration_min = hhmm_to_minutes(hours, minutes)
-    expected_end = now + timedelta(minutes=duration_min)
+    timing: dict[str, Any] = (
+        {"indefinite": True}
+        if indefinite
+        else {"duration_min": duration_min, "expected_end": (now + timedelta(minutes=duration_min)).isoformat()}
+    )
     return {
         "id": uuid4().hex,
         "active": True,
@@ -31,9 +38,8 @@ def build_maintenance_record(
         "scope_label": label,
         "scope_fingerprint": scope_fingerprint(scope),
         "urgency": urgency,
-        "duration_min": duration_min,
+        **timing,
         "started_at": now.isoformat(),
-        "expected_end": expected_end.isoformat(),
         "author_id": author_id,
         "author_name": author_name,
         "author_signature_version": 1,

@@ -8,6 +8,7 @@ from typing import Any
 
 from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter
 
+from ..bot.guards import has_subscriber_access
 from ..config import logger
 from ..constants import OUTBOX_KIND_SERVER_PROBLEM
 from ..remnawave.account_state import managed, may_deliver_link
@@ -19,7 +20,9 @@ from ..storage import (
     update_outbox_recipient,
 )
 from ..subscriptions.connections import connection_outbox_payload
-from ..users.staff import is_active_admin_meta, is_admin_meta, is_owner_meta
+from ..tickets.notifications import redirect_muted_ticket
+from ..users.staff import is_active_admin_meta, is_owner_meta
+from .incident_delivery import current_notice, endpoint_key, incident_delivery_lock
 from .outbox_state import (
     ACTIVE_RECIPIENT_STATUSES,
     DEAD_LETTER_STATUS,
@@ -29,6 +32,7 @@ from .outbox_state import (
     should_dead_letter,
 )
 from .payloads import deliver_payload
+from .preferences import INCIDENT_KINDS, allowed
 from .review_delivery import complete_review_registration
 from .review_refs import OWNER_NOTICES, REVIEW_COMPLETION_TYPE, can_review
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
@@ -45,10 +49,14 @@ def _suppression(event: dict[str, Any], meta: dict[str, Any] | None) -> str:
         meta, owner_only=kind in OWNER_NOTICES
     ):
         suppression = "delivery suppressed: review permissions revoked"
-    elif kind == OUTBOX_KIND_SERVER_PROBLEM and not (
-        meta and is_admin_meta(meta) and meta.get("access_state") == "approved"
-    ):
-        suppression = "delivery suppressed: recipient is no longer an approved admin"
+    elif not allowed(meta, kind, event["completion"]):
+        suppression = "delivery suppressed: notification settings or access changed"
+    elif kind == OUTBOX_KIND_SERVER_PROBLEM and event["completion"].get("endpoint", endpoint_key()) != endpoint_key():
+        suppression = "delivery suppressed: Zabbix endpoint changed"
+    elif kind in INCIDENT_KINDS and not current_notice(kind, event["completion"]):
+        suppression = "delivery suppressed: obsolete incident"
+    elif kind in {"incident_open", "incident_close"} and not has_subscriber_access(meta):
+        suppression = "delivery suppressed: status access revoked"
     elif kind in {"remnawave_discrepancy", "remnawave_operation_conflict"} and not (
         is_active_admin_meta(meta) and is_owner_meta(meta)
     ):
@@ -134,12 +142,28 @@ async def _deliver(bot, source: str, event_id: str, uid: int) -> bool:
     if current is None:
         return False
     event, state = current
+    if event["kind"] == "incident_open":
+        async with incident_delivery_lock(str(event["completion"].get("incident"))):
+            if get_outbox_delivery(source, event_id, uid) != (event, state):
+                return False
+            return await _attempt(bot, source, event_id, uid, event, state)
+    return await _attempt(bot, source, event_id, uid, event, state)
+
+
+async def _attempt(bot, source: str, event_id: str, uid: int, event: dict[str, Any], state: dict[str, Any]) -> bool:
     if state["status"] not in ACTIVE_RECIPIENT_STATUSES or parse_time(state["next_attempt_at"]) > datetime.now(
         timezone.utc
     ):
         return False
     attempts = state["attempts"] + 1
     if state["status"] == "pending":
+        if (
+            source == "important"
+            and event["kind"] == "ticket_created_admin"
+            and not allowed(get_user_meta_copy(uid), event["kind"], event["completion"])
+            and await redirect_muted_ticket(event_id)
+        ):
+            return True
         result = await _send(bot, uid, event, state, attempts)
         saved = await update_outbox_recipient(source, event_id, uid, (event, state), result)
         if not saved or result["status"] != "delivered_pending_registration":
@@ -158,6 +182,9 @@ async def _deliver(bot, source: str, event_id: str, uid: int) -> bool:
 
 def _obsolete(source: str, event: dict[str, Any]) -> bool:
     kind = event["kind"]
+    if source == "important" and kind == "incident_open":
+        # Retain exact delivery receipts until the manual closure transaction consumes them.
+        return False
     if source == "important" and (kind == "fail2ban_daily_digest" or kind.startswith("tls_certificate_")):
         return True
     return all(state["status"] in {"delivered", "terminal"} for state in event["recipients"].values())

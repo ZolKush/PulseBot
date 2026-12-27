@@ -60,6 +60,7 @@ async def captcha_cleanup() -> None:
 
 
 zabbix_alerts_snapshot = _FACADE.zabbix_alerts
+get_incident_copy = _FACADE.incident
 assigned_tickets = _FACADE.assigned_tickets
 lifecycle_candidates = _FACADE.lifecycle_candidates
 review_message_targets = _FACADE.review_message_targets
@@ -96,6 +97,7 @@ mutate_outbox_event = _FACADE.mutate_outbox
 __all__ = [
     "matching_records",
     "zabbix_alerts_snapshot",
+    "get_incident_copy",
     "assigned_tickets",
     "lifecycle_candidates",
     "review_message_targets",

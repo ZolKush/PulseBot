@@ -7,8 +7,9 @@ from typing import Any
 
 from telegram.ext import ContextTypes
 
-from ..bot.guards import authorized_audience, authorized_ids, maintenance_manager_ids
+from ..bot.guards import authorized_audience, maintenance_manager_ids
 from ..config import TZ, logger
+from ..messaging.audience import filtered
 from ..messaging.payloads import message_payload
 from ..monitoring.zabbix import ZabbixError
 from ..runtime.dates import parse_iso_datetime
@@ -42,6 +43,8 @@ async def maint_restart_notify(context: ContextTypes.DEFAULT_TYPE) -> None:
     maintenance = get_active_maintenance()
     if not maintenance or not str(maintenance.get("id", "") or ""):
         return
+    if maintenance.get("indefinite"):
+        return
     expected_end = str(maintenance.get("expected_end") or "")
     try:
         deadline = datetime.fromisoformat(expected_end)
@@ -53,10 +56,11 @@ async def maint_restart_notify(context: ContextTypes.DEFAULT_TYPE) -> None:
     checked_at = datetime.now(TZ)
     if checked_at <= deadline or maintenance.get("overdue_reminded_for") == expected_end:
         return
-    admin_ids = maintenance_manager_ids()
-    if not admin_ids:
-        return
     maintenance_id = str(maintenance.get("id") or "")
+    admin_ids = filtered(maintenance_manager_ids(), f"maintenance_admin_reminder_{maintenance_id}", {})
+    if not admin_ids:
+        await queue_active_reminder(maintenance_id, expected_end, checked_at, None)
+        return
     event = make_outbox_event(
         kind=f"maintenance_admin_reminder_{maintenance_id}",
         recipient_ids=admin_ids,
@@ -109,10 +113,12 @@ async def _expire_window(scheduled: dict[str, Any]) -> None:
     )
     user_ids, admin_ids = authorized_audience()
     users_were_notified = bool(scheduled.get("announced_thresholds")) or bool(scheduled.get("notified_before"))
+    admin_ids = filtered(admin_ids, "maintenance_schedule_expired", {})
     recipients = sorted(admin_ids + user_ids) if users_were_notified else admin_ids
     event = (
         make_outbox_event(
             kind="maintenance_schedule_expired",
+            completion={"staff_only": not users_were_notified},
             recipient_ids=recipients,
             payload=message_payload(
                 f"{MAINTENANCE_CANCEL_HEADING}\n"
@@ -129,10 +135,14 @@ async def _expire_window(scheduled: dict[str, Any]) -> None:
 
 async def _cancel_obsolete_scope(scheduled: dict[str, Any]) -> None:
     warned = bool(scheduled.get("announced_thresholds") or scheduled.get("notified_before"))
-    recipients = authorized_ids() if warned else maintenance_manager_ids()
+    users, admins = authorized_audience()
+    recipients = (users if warned else []) + filtered(
+        admins if warned else maintenance_manager_ids(), "maintenance_schedule_invalid", {}
+    )
     event = (
         make_outbox_event(
             kind="maintenance_schedule_invalid",
+            completion={"managers_only": not warned},
             recipient_ids=recipients,
             payload=message_payload(
                 f"{MAINTENANCE_CANCEL_HEADING}\n"

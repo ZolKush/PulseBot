@@ -33,7 +33,14 @@ def due(backend: SQLiteBackend, limit: int) -> list[tuple[str, str, int]]:
 
 
 def save(
-    backend: SQLiteBackend, revision: int, source: str, key: str, uid: int, state: dict[str, Any]
+    backend: SQLiteBackend,
+    revision: int,
+    source: str,
+    key: str,
+    uid: int,
+    state: dict[str, Any],
+    *,
+    retain: bool = False,
 ) -> tuple[bool, str]:
     """Commit a single receipt and retire the last completed event atomically."""
     with closing(backend.connect()) as db, db:
@@ -54,7 +61,7 @@ def save(
         if changed.rowcount != 1:
             raise StorageConflictError("outbox recipient no longer active")
         removed = False
-        if state["status"] in {"terminal", "delivered"}:
+        if not retain and state["status"] in {"terminal", "delivered"}:
             removed = (
                 db.execute(
                     "DELETE FROM outbox_events WHERE record_key=? AND NOT EXISTS ("

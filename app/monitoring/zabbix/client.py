@@ -10,7 +10,7 @@ import httpx
 
 from .attribution import remnawave_hosts, remnawave_target
 from .metric_keys import METRIC_PATTERNS, metric_family
-from .models import Host, HostOrigin, Metric, Problem
+from .models import Comment, Host, HostOrigin, Metric, Problem
 
 _MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -167,6 +167,12 @@ class ZabbixClient:
         # trigger.get even then so the first real incident can be mapped.
         await self._request("trigger.get", {"hostids": [host_id], "output": ["triggerid"], "limit": 1})
 
+    async def check_event_access(self, host_id: str) -> None:
+        await self._request(
+            "event.get",
+            {"hostids": [host_id], "source": 0, "object": 0, "output": ["eventid", "r_eventid"], "limit": 1},
+        )
+
     async def hosts(self) -> tuple[Host, ...]:
         rows = await self._request("host.get", {"output": ["hostid", "name"], "monitored_hosts": True})
         hosts = [Host(_id(row, "hostid"), _text(row, "name")) for row in rows]
@@ -182,6 +188,7 @@ class ZabbixClient:
         params: dict[str, Any] = {
             "output": [
                 "eventid",
+                "clock",
                 "objectid",
                 "severity",
                 "acknowledged",
@@ -196,7 +203,7 @@ class ZabbixClient:
             "recent": False,
         }
         if staff and comments:
-            params["selectAcknowledges"] = ["message"]
+            params["selectAcknowledges"] = ["message", "clock", "acknowledgeid"]
         if not staff:
             params.update(severities=[2, 3, 4, 5], suppressed=False)
 
@@ -238,10 +245,19 @@ class ZabbixClient:
                 if target and target not in members:
                     source_host_name = host_names[next(iter(members))]
                     members = {target}
-            comment = ""
+            history = []
             if staff and comments:
-                messages = (_text(update, "message").strip() for update in _rows(row.get("acknowledges")))
-                comment = next((message for message in messages if message), "")
+                for update in _rows(row.get("acknowledges")):
+                    message = _text(update, "message")
+                    if message.strip():
+                        history.append(
+                            Comment(
+                                _number(update, "clock") if "clock" in update else 0,
+                                _number(update, "acknowledgeid") if "acknowledgeid" in update else 0,
+                                message,
+                            )
+                        )
+                history.sort(key=lambda c: (c.clock, c.id), reverse=True)
             for host_id in members:
                 problems.append(
                     Problem(
@@ -252,11 +268,59 @@ class ZabbixClient:
                         suppressed,
                         str(cause),
                         event_name if staff else "",
-                        comment,
+                        tuple(history),
+                        trigger_id=_id(row, "objectid"),
+                        clock=_number(row, "clock") if "clock" in row else 0,
                         source_host_name=source_host_name if staff else "",
                     )
                 )
         return tuple(sorted(problems, key=lambda p: (p.host_id, -p.severity, -int(p.event_id))))
+
+    async def recoveries(self, events: dict[str, str], hosts: Sequence[Host]) -> dict[str, tuple[str, int]]:
+        """Return confirmed recovery event IDs and clocks for matching problem/trigger pairs."""
+        if not events:
+            return {}
+        fields = ["eventid", "objectid", "r_eventid", "clock", "value"]
+        rows = await self._request(
+            "event.get", {"eventids": sorted(events), "source": 0, "object": 0, "output": fields}
+        )
+        links = {}
+        for row in rows:
+            key = _id(row, "eventid")
+            if (
+                events.get(key) == _id(row, "objectid")
+                and _flag(row, "value")
+                and _number(row, "r_eventid", nullable=True)
+            ):
+                links[key] = _id(row, "r_eventid")
+        if not links:
+            return {}
+        triggers = await self._request(
+            "trigger.get",
+            {
+                "triggerids": sorted({events[key] for key in links}),
+                "output": ["triggerid", "status"],
+                "selectHosts": ["hostid", "status"],
+                "selectItems": ["status"],
+            },
+        )
+        inventory = {host.id for host in hosts}
+        enabled = {_id(trigger, "triggerid") for trigger in triggers if _monitored_trigger_hosts(trigger, inventory)}
+        restored = await self._request(
+            "event.get",
+            {
+                "eventids": sorted(set(links.values())),
+                "source": 0,
+                "object": 0,
+                "output": ["eventid", "objectid", "clock", "value"],
+            },
+        )
+        by_id = {_id(row, "eventid"): row for row in restored if not _flag(row, "value")}
+        return {
+            key: (link, _number(by_id[link], "clock"))
+            for key, link in links.items()
+            if events[key] in enabled and link in by_id and _id(by_id[link], "objectid") == events[key]
+        }
 
     async def metrics(self, host_id: str) -> tuple[Metric, ...]:
         rows = await self._request(
