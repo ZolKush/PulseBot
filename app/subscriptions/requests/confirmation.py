@@ -206,6 +206,10 @@ async def _confirm_payment(
         return "updated", finalize_payment(config, request, reviewer)
 
     outcome, _updated = await update_user_data(register_payment)
+    logger.info(
+        "Manual payment processed",
+        extra={"section": "Payments", "user_id": actor_id, "action": "payment_manual", "result": outcome},
+    )
     state.clear_request_context(context)
     if outcome == "updated" and getattr(context, "bot", None) is not None:
         try:

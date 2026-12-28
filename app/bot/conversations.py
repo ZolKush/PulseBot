@@ -12,6 +12,7 @@ from telegram.ext import CallbackQueryHandler, ConversationHandler
 from telegram.warnings import PTBUserWarning
 
 from ..config import logger
+from .error_reports import update_action
 from .navigation import clear_transient_user_context
 
 _NAVIGATION_COMMANDS = frozenset(
@@ -87,14 +88,6 @@ def _is_navigation_update(
     return any(handler.check_update(update) not in (None, False) for handler in callback_handlers)
 
 
-def _navigation_trigger(update: Update) -> str:
-    command = navigation_command(update)
-    if command:
-        return f"command:{command}"
-    data = update.callback_query.data if update.callback_query else None
-    return f"callback:{str(data)[:100]}"
-
-
 async def reset_navigation_state(
     update: Update,
     context: Any,
@@ -124,11 +117,10 @@ async def reset_navigation_state(
     clear_transient_user_context(context)
     if ended:
         user_id = update.effective_user.id if update.effective_user else None
-        logger.info(
-            "Navigation state reset user_id=%s flows=%s trigger=%s",
-            user_id,
+        logger.debug(
+            "Navigation state reset flows=%s trigger=%s",
             ",".join(str(name) for name in ended),
-            _navigation_trigger(update),
+            update_action(update)[1],
             extra={"user_id": user_id, "action": "navigation_reset"},
         )
 

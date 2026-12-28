@@ -88,6 +88,7 @@ class CaptchaServer(HTTPListener):
         user_id = await verify(
             body, bot_token=self._bot_token, secret=self._secret, hostname=self._hostname, client=self._http
         )
+        _LOG.info("Registration check passed", extra={"user_id": user_id, "action": "captcha_passed"})
         try:
             await asyncio.wait_for(self._on_verified(user_id), timeout=8)
         except Exception:

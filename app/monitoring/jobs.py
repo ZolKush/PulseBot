@@ -23,6 +23,41 @@ from .incidents import Recoveries, eligible, recovery_candidates, sync_incidents
 from .status.views import problem_notice
 from .zabbix import Host, Problem, ZabbixClient, ZabbixError
 
+_last_poll: int | None = None
+_failed_polls = 0
+
+
+def _log_poll(endpoint: str, hosts: tuple[Host, ...], problems: tuple[Problem, ...], started: float) -> None:
+    global _last_poll, _failed_polls
+    # Keep only a change detector, never host names, technical titles or comments.
+    signature = hash(
+        (
+            endpoint,
+            frozenset(h.id for h in hosts),
+            frozenset((p.host_id, p.event_id, p.severity, p.acknowledged, p.suppressed) for p in problems),
+        )
+    )
+    if _failed_polls:
+        message = "Monitoring connection restored"
+    elif _last_poll is None:
+        message = "Monitoring initialized"
+    elif _last_poll != signature:
+        message = "Monitoring state changed"
+    else:
+        message = "Monitoring state unchanged"
+    log = logger.info if _failed_polls or _last_poll != signature else logger.debug
+    log(
+        message,
+        extra={
+            "action": "zabbix_poll",
+            "hosts": len(hosts),
+            "problems": len({p.event_id for p in problems if not p.suppressed}),
+            "duration_ms": round((time.monotonic() - started) * 1000),
+            "failed": _failed_polls,
+        },
+    )
+    _last_poll, _failed_polls = signature, 0
+
 
 def _retained_ids(state: dict[str, Any], endpoint: str, open_ids: set[str]) -> set[str]:
     prior = state.get("queued_event_ids")
@@ -77,6 +112,8 @@ def _queue_new_problems(
 
 
 async def zabbix_problem_alerts_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    global _failed_polls
+    started = time.monotonic()
     endpoint = endpoint_key()
     recoveries: Recoveries = {}
     try:
@@ -94,9 +131,19 @@ async def zabbix_problem_alerts_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 except ZabbixError as error:
                     logger.warning("Zabbix recovery lookup failed: %s", error)
     except ZabbixError as error:
-        logger.warning("Zabbix alert polling failed: %s", error, extra={"action": "zabbix_alert_poll_failed"})
+        _failed_polls += 1
+        logger.warning(
+            "Monitoring poll failed (%s)",
+            error,
+            extra={
+                "action": "zabbix_alert_poll_failed",
+                "attempts": _failed_polls,
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            },
+        )
         return
 
+    _log_poll(endpoint, hosts, problems, started)
     queued = _retained_ids(state, endpoint, open_ids)
     if (
         state.get("endpoint") == endpoint

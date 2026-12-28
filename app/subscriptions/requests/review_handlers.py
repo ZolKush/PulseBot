@@ -100,6 +100,10 @@ async def _approve_trial_for_duration(
             duration_hours=duration_hours,
         )
     )
+    logger.info(
+        "Payment confirmation processed",
+        extra={"section": "Payments", "user_id": actor.get("user_id"), "action": "payment_confirm", "result": outcome},
+    )
     if outcome == "need_link":
         _prepare_connection_input(
             context,

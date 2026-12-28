@@ -177,9 +177,9 @@ async def maint_schedule_range(update: Update, context: ContextTypes.DEFAULT_TYP
             if "message is not modified" in str(exc).lower():
                 clear_maintenance_context(context)
                 return ConversationHandler.END
-            logger.warning("Не удалось обновить панель техработ (%s), отправляю новое сообщение", exc)
+            logger.warning("Panel edit unavailable, sending a new message (%s)", type(exc).__name__)
         except Exception as exc:
-            logger.warning("Не удалось обновить панель техработ (%s), отправляю новое сообщение", exc)
+            logger.warning("Panel edit unavailable, sending a new message (%s)", type(exc).__name__)
 
     if message:
         result = await message.reply_text(

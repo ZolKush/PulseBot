@@ -117,7 +117,10 @@ async def test_server_metrics_are_available_only_to_staff(isolated_storage, zabb
 
 
 @pytest.mark.asyncio
-async def test_admin_alert_is_delivered_once_across_restart(isolated_storage, zabbix):
+async def test_admin_alert_is_delivered_once_across_restart(isolated_storage, zabbix, monkeypatch, caplog):
+    monkeypatch.setattr(alerts, "_last_poll", None)
+    monkeypatch.setattr(alerts, "_failed_polls", 0)
+    caplog.set_level("INFO", logger="maint-bot")
     backend = SQLiteBackend(isolated_storage)
     with backend.unit_of_work() as uow:
         uow.node_status_cache.put("legacy", {"status": "up"})
@@ -130,6 +133,15 @@ async def test_admin_alert_is_delivered_once_across_restart(isolated_storage, za
     assert bot.send_message.await_args.kwargs["chat_id"] == 1
     storage.initialize_storage(isolated_storage)
     await alerts.zabbix_problem_alerts_job(None)
+    assert caplog.text.count("Monitoring initialized") == 1
+    assert "Monitoring state unchanged" not in caplog.text
+    hosts = zabbix["host.get"]
+    zabbix["host.get"] = []
+    await alerts.zabbix_problem_alerts_job(None)
+    zabbix["host.get"] = hosts
+    await alerts.zabbix_problem_alerts_job(None)
+    assert "Monitoring poll failed" in caplog.text and "Monitoring connection restored" in caplog.text
+    assert "Private trigger" not in caplog.text
     assert storage.outbox_snapshot() == []
     with backend.unit_of_work() as uow:
         assert uow.node_status_cache.get("legacy") == {"status": "up"}

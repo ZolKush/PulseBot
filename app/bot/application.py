@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -37,7 +38,9 @@ from ..remnawave.administration import Administration
 from ..remnawave.runtime import configured_integration
 from ..subscriptions.requests.flow_cleanup import abandon_product_flow
 from .conversations import reset_navigation_state
-from .errors import blocked_user_guard, fallback_text, on_error, unhandled_callback
+from .error_notifications import ErrorReporter
+from .error_reports import update_action
+from .errors import blocked_user_guard, fallback_text, unhandled_callback
 from .flow_routes import PRIVATE_TEXT
 from .job_queue import ManagedJobQueue
 from .jobs import register_jobs
@@ -45,23 +48,36 @@ from .persistence_sqlite import build_sqlite_persistence
 from .routes import register_routes
 
 
+class _ServiceApplication(Application):
+    async def start(self) -> None:
+        await super().start()
+        logger.info("Bot started successfully", extra={"action": "telegram_ready", "result": "running"})
+
+    async def stop(self) -> None:
+        logger.info("Stopping bot", extra={"action": "shutdown"})
+        await super().stop()
+
+
 def _log_message_cleanup(stats: MessageCleanupStats, *, reason: str) -> None:
     if reason == "startup" or stats.deleted or stats.expired or stats.failed:
         logger.info(
-            "Navigation cleanup (%s): chats=%s candidates=%s deleted=%s expired=%s failed=%s",
-            reason,
-            stats.tracked_chats,
-            stats.candidates,
-            stats.deleted,
-            stats.expired,
-            stats.failed,
-            extra={"action": "message_cleanup"},
+            "Panel cleanup completed",
+            extra={
+                "section": "Navigation",
+                "action": "message_cleanup",
+                "source": reason,
+                "chats": stats.tracked_chats,
+                "candidates": stats.candidates,
+                "deleted": stats.deleted,
+                "expired": stats.expired,
+                "failed": stats.failed,
+            },
         )
     if stats.expired:
         logger.warning(
             "Navigation cleanup skipped %s panels older than Telegram's 48-hour deletion limit",
             stats.expired,
-            extra={"action": "message_cleanup_expired"},
+            extra={"section": "Navigation", "action": "message_cleanup_expired"},
         )
 
 
@@ -91,6 +107,7 @@ def build_application() -> Application:
         message_tracker.bind(application.bot_data)
         if captcha is not None:
             await captcha.start(CAPTCHA_BIND_HOST, CAPTCHA_PORT)
+            logger.info("Registration listener started", extra={"section": "CAPTCHA"})
         if integration is not None:
             await integration.start()
         if not NAVIGATION_CLEANUP_ENABLED:
@@ -100,7 +117,7 @@ def build_application() -> Application:
         except Exception:
             logger.exception(
                 "Navigation cleanup startup check failed",
-                extra={"action": "message_cleanup_failed"},
+                extra={"section": "Navigation", "action": "message_cleanup_failed"},
             )
         else:
             _log_message_cleanup(stats, reason="startup")
@@ -121,13 +138,14 @@ def build_application() -> Application:
         except Exception:
             logger.exception(
                 "Scheduled navigation cleanup failed",
-                extra={"action": "message_cleanup_failed"},
+                extra={"section": "Navigation", "action": "message_cleanup_failed"},
             )
         else:
             _log_message_cleanup(stats, reason="scheduled")
 
     application: Application = (
         ApplicationBuilder()
+        .application_class(_ServiceApplication)
         .bot(bot)
         .job_queue(ManagedJobQueue())
         .persistence(build_sqlite_persistence(Path(DATA_DIR) / DATABASE_FILENAME))
@@ -138,11 +156,24 @@ def build_application() -> Application:
     )
 
     conversations = register_routes(application, remnawave_admin=remnawave_admin)
-    register_jobs(application, message_cleanup_job=message_cleanup_job, integration=integration)
+    reporter = ErrorReporter()
+    register_jobs(
+        application, message_cleanup_job=message_cleanup_job, error_summary_job=reporter.flush, integration=integration
+    )
 
     navigation_callbacks = [handler for handler in application.handlers[0] if isinstance(handler, CallbackQueryHandler)]
 
     async def navigation_preprocessor(update: Update, context) -> None:
+        if logger.isEnabledFor(logging.DEBUG):
+            section, action, _ = update_action(update)
+            logger.debug(
+                "Handling update",
+                extra={
+                    "section": section,
+                    "action": action,
+                    "user_id": update.effective_user.id if update.effective_user else None,
+                },
+            )
         try:
             await retire_review_card_for_navigation(update)
         except Exception:
@@ -169,12 +200,12 @@ def build_application() -> Application:
     # last in group zero so active conversations retain exclusive message handling.
     application.add_handler(CallbackQueryHandler(unhandled_callback))
     application.add_handler(MessageHandler(PRIVATE_TEXT, fallback_text))
-    application.add_error_handler(on_error)
+    application.add_error_handler(reporter.on_error)
     return application
 
 
 def run_application() -> None:
     """Poll after the launcher has locked the instance and opened storage."""
     application = build_application()
-    logger.info("Bot started", extra={"action": "startup"})
     application.run_polling(drop_pending_updates=False)
+    logger.info("Bot stopped and resources released", extra={"action": "shutdown_complete"})

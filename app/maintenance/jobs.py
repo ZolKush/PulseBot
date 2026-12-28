@@ -184,7 +184,7 @@ async def _warn_if_due(scheduled: dict[str, Any], now: datetime, remaining_min: 
 async def _activate(scheduled: dict[str, Any]) -> None:
     active = get_active_maintenance()
     if active:
-        logger.info(
+        logger.debug(
             "Scheduled maintenance %s deferred: another maintenance %s is active",
             scheduled.get("id"),
             active.get("id"),

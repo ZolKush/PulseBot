@@ -70,7 +70,15 @@ class Synchronizer:
         self.failures += 1
         self.errors += 1
         self.recheck_at = time.monotonic() + max(error.delay, min(300, 10 * 2 ** min(self.failures - 1, 5)))
-        logger.warning("RemnaWave API: %s", error.code, extra={"action": "remnawave_api_failed"})
+        logger.warning(
+            "API request failed",
+            extra={
+                "action": "remnawave_api_failed",
+                "result": error.code,
+                "attempts": self.failures,
+                "retry_sec": round(self.recheck_at - time.monotonic(), 1),
+            },
+        )
         await self.store.record(f"api_{error.code}", amount=self.failures)
 
     async def full(self, *, actor_id: int | None = None) -> int:
@@ -79,7 +87,9 @@ class Synchronizer:
             owner(actor_id)
         started = time.monotonic()
         await self.store.record("sync_started", last_attempt=int(time.time()))
-        logger.info("RemnaWave synchronization started", extra={"action": "remnawave_sync_started"})
+        manual_or_initial = actor_id is not None or not self.connected
+        log_start = logger.info if manual_or_initial else logger.debug
+        log_start("Synchronization started", extra={"action": "remnawave_sync_started", "user_id": actor_id})
         linked = _bindings()
         try:
             inventory = {user.id: user for user in await self.client.list_users()}
@@ -137,23 +147,31 @@ class Synchronizer:
             return {int(meta["remnawave_id"]) for meta in config.authorized_users.values() if managed(meta)}, changes
 
         published, changes = await update_user_data(publish)
-        self.unlinked = {uid: user.username for uid, user in inventory.items() if uid not in published}
+        unlinked = {uid: user.username for uid, user in inventory.items() if uid not in published}
+        log_end = logger.info if manual_or_initial or changes or self.unlinked != unlinked else logger.debug
+        self.unlinked = unlinked
         duration = round((time.monotonic() - started) * 1000)
         await self.store.record(
             "sync_completed", amount=changes, last_success=int(time.time()), sync_duration_ms=duration
         )
         self.connected = True
         self.full_pending = False
+        if self.failures:
+            logger.info("API connection restored", extra={"action": "remnawave_recovered", "failed": self.failures})
         self.failures = 0
         self.recheck_at = 0
         availability.checked_at = time.monotonic()
         availability.global_hwid = (self.client.source, hwid_settings) if hwid_settings is not None else None
-        logger.info(
-            "RemnaWave synchronization completed: %s changed, %s linked, %s unlinked",
-            changes,
-            len(published),
-            len(self.unlinked),
-            extra={"action": "remnawave_sync_completed", "duration_ms": duration},
+        log_end(
+            "Synchronization completed",
+            extra={
+                "action": "remnawave_sync_completed",
+                "duration_ms": duration,
+                "result": "success",
+                "changed": changes,
+                "linked": len(published),
+                "unlinked": len(self.unlinked),
+            },
         )
         return changes
 

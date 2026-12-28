@@ -46,7 +46,7 @@ GROUPS = {
     "t": ("🎫 Тикеты", TICKETS),
 }
 MANAGERS = {"overdue", "offer", "recover"}
-OPTIONS = {"zabbix", *ZABBIX, *MAINTENANCE, *INCIDENTS, *TICKETS, *PRIORITIES}
+OPTIONS = {"zabbix", "errors", *ZABBIX, *MAINTENANCE, *INCIDENTS, *TICKETS, *PRIORITIES}
 IMPORTANT_OFF = {"z0", "z1", "z2", "z3", "planned", "warning", "cancel", "p3", "taken", "transfer", "done", "returned"}
 
 _TICKET_KINDS = {
@@ -92,7 +92,11 @@ def allowed(meta: dict[str, Any] | None, kind: str, details: dict[str, Any]) -> 
         return is_active_admin_meta(meta)
     keys: set[str] = set()
     priority = False
-    if kind == OUTBOX_KIND_SERVER_PROBLEM:
+    if kind == "bot_error":
+        if not is_active_admin_meta(meta) or (details.get("owner_only") and not is_owner_meta(meta)):
+            return False
+        keys.add("errors")
+    elif kind == OUTBOX_KIND_SERVER_PROBLEM:
         keys.add("zabbix")
         if "severity" in details:
             keys.add(f"z{details['severity']}")

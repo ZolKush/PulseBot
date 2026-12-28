@@ -11,6 +11,7 @@ from ..access.security import auth_prune_task
 from ..config import (
     AUTH_PRUNE_INTERVAL_SEC,
     CAPTCHA_ENABLED,
+    ERROR_NOTIFY_INTERVAL_SEC,
     MAINT_RESTART_NOTIFY_DELAY_SEC,
     MAINT_RESTART_REMINDER_INTERVAL_SEC,
     NAVIGATION_CLEANUP_ENABLED,
@@ -100,13 +101,17 @@ def register_jobs(
     application: Application,
     *,
     message_cleanup_job: JobCallback,
+    error_summary_job: JobCallback,
     integration: Integration | None = None,
 ) -> None:
     """Register jobs in their stable persistence and inspection order."""
     if application.job_queue is None:
-        logger.warning("JobQueue недоступен: для фоновых задач установите python-telegram-bot[job-queue].")
+        logger.warning("JobQueue unavailable, background tasks disabled")
         return
     _register_repeating_jobs(application, message_cleanup_job=message_cleanup_job)
+    application.job_queue.run_repeating(
+        error_summary_job, interval=min(10, ERROR_NOTIFY_INTERVAL_SEC), name="error_summaries"
+    )
     if integration is not None and integration.enabled:
         application.job_queue.run_repeating(
             integration.sync_job, interval=SETTINGS.REMNAWAVE_SYNC_INTERVAL, first=2, name="remnawave_sync"
@@ -115,3 +120,4 @@ def register_jobs(
     if isinstance(application.job_queue, ManagedJobQueue):
         for job in application.job_queue.jobs():
             job.callback = application.job_queue.managed(job.callback)
+    logger.info("Background jobs registered", extra={"total": len(application.job_queue.jobs())})

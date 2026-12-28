@@ -22,16 +22,32 @@ class ManagedJobQueue(JobQueue):
     def managed(self, callback: Callable[[Any], Awaitable[Any]]) -> Callable[[Any], Coroutine[Any, Any, None]]:
         @wraps(callback)
         async def run(context: Any) -> None:
+            job = getattr(getattr(context, "job", None), "name", None)
             if self._closing:
+                logger.debug("Job skipped during shutdown", extra={"job": job})
                 return
             task = asyncio.current_task()
             if task is None:
                 raise RuntimeError("managed job callback requires an asyncio task")
             self._active_callbacks.add(task)
+            started = asyncio.get_running_loop().time()
+            result = "failed"
             try:
                 await callback(context)
+                result = "finished"
+            except asyncio.CancelledError:
+                result = "cancelled"
+                raise
             finally:
                 self._active_callbacks.discard(task)
+                logger.debug(
+                    "Job execution ended",
+                    extra={
+                        "job": job,
+                        "result": result,
+                        "duration_ms": round((asyncio.get_running_loop().time() - started) * 1000),
+                    },
+                )
 
         return run
 
@@ -54,3 +70,4 @@ class ManagedJobQueue(JobQueue):
             await asyncio.gather(*pending, return_exceptions=True)
         if self.scheduler.running:
             await super().stop(wait=wait)
+        logger.info("Background jobs stopped", extra={"cancelled": len(pending), "action": "jobs_stopped"})

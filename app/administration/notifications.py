@@ -41,6 +41,8 @@ def _change(prefs: dict[str, Any], action: str, manager: bool) -> str:
         else:
             off.add(key)
         prefs["off"] = sorted(off)
+        if key == "errors":
+            return "home"
         return next((name for name, (_, keys) in GROUPS.items() if key in keys), "z" if key == "zabbix" else "t")
     if action in ("zall", "znone", "zhigh"):
         off.difference_update(ZABBIX)
@@ -140,7 +142,7 @@ def _panel(actor: dict[str, Any], target: dict[str, Any], page: str) -> Screen:
 
     if page == "home":
         lines.append(
-            "\n⚡ Только важные — высокая и чрезвычайная важность Zabbix, инциденты, срочные работы, просрочка, новые важные и критичные тикеты."
+            "\n⚡ Только важные — высокая и чрезвычайная важность Zabbix, инциденты, срочные работы, просрочка, новые важные и критичные тикеты, ошибки бота."
         )
         for key, (title, choices) in GROUPS.items():
             visible = set(choices) - (set() if manager else MANAGERS)
@@ -148,6 +150,7 @@ def _panel(actor: dict[str, Any], target: dict[str, Any], page: str) -> Screen:
             if key == "z" and "zabbix" in off:
                 summary = "выключено"
             rows.append([button(f"{title} · {summary}", key)])
+        toggle("errors", "Ошибки бота")
         rows.append([button("⚡ Только важные", "important"), button("🔔 Все", "all")])
         if paused:
             rows.append([button("🔔 Возобновить сейчас", "resume")])

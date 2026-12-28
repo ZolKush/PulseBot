@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from ..runtime.lock import InstanceAlreadyRunning
+from ..runtime.logging import logger
+from ..runtime.service_logging import configure_service_logging
 from .bootstrap import initialize_empty_layout
 from .errors import PersistenceError
 from .layout import LAYOUT_FILE
@@ -55,13 +57,36 @@ def main() -> int:
         description="Prepare SQLite and migrate existing legacy data once before bot startup."
     )
     parser.add_argument("--data-dir", type=Path, required=True)
+    parser.add_argument(
+        "--service-log", action="store_true", help="Use the compact service log instead of a JSON report"
+    )
     parser.add_argument("--instance-lock", type=Path)
     parser.add_argument("--ptb-pickle", type=Path, default=os.getenv("MAINTBOT_PTB_PICKLE", "").strip() or None)
     args = parser.parse_args()
+    if args.service_log and not configure_service_logging():
+        return 1
     try:
         report = prepare_storage(args.data_dir, ptb_path=args.ptb_pickle, instance_lock=args.instance_lock)
-    except (PersistenceError, InstanceAlreadyRunning, OSError, sqlite3.Error, ValueError, TypeError) as exc:
+    except Exception as exc:
+        if args.service_log:
+            logger.critical("SQLite preparation failed", extra={"action": "storage_failed"}, exc_info=True)
+            return 2
+        if not isinstance(
+            exc, (PersistenceError, InstanceAlreadyRunning, OSError, sqlite3.Error, ValueError, TypeError)
+        ):
+            raise
         parser.exit(2, f"storage preparation refused: {exc}\n")
+    if args.service_log:
+        logger.info(
+            "SQLite database ready",
+            extra={
+                "action": "storage_prepared",
+                "mode": report["action"],
+                "revision": report.get("revision"),
+                "stores": report.get("store_count"),
+            },
+        )
+        return 0
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
     return 0
 

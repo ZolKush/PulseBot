@@ -95,6 +95,10 @@ async def payment_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
         return "reported"
 
     outcome = await update_user_data(report)
+    logger.info(
+        "Payment report processed",
+        extra={"section": "Payments", "user_id": user_id, "action": "payment_report", "result": outcome},
+    )
     bot = getattr(context, "bot", None)
     if bot is not None and outcome in {"reported", "already", "stale"}:
         try:
@@ -190,6 +194,10 @@ async def renewal_reported_cb(update: Update, context: ContextTypes.DEFAULT_TYPE
         return "created", request_id
 
     outcome, _request_id = await update_user_data(create)
+    logger.info(
+        "Renewal report processed",
+        extra={"section": "Payments", "user_id": user_id, "action": "renewal_report", "result": outcome},
+    )
     texts = {
         "created": "✅ Информация о продлении отправлена руководителю сервиса.",
         "exists": "Продление уже ожидает проверки.",

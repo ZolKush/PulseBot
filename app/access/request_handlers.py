@@ -157,7 +157,7 @@ async def _refresh_access_card(
                 logger.warning(
                     "Could not refresh access card target_uid=%s: %s",
                     target_user_id,
-                    exc,
+                    type(exc).__name__,
                     extra={"action": "access_card_refresh"},
                 )
 

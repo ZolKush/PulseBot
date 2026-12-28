@@ -19,7 +19,7 @@ Environment=MAINTBOT_CONFIG_DIR=/opt/maintbot/data/conf
 RuntimeDirectory=maintbot
 RuntimeDirectoryMode=0700
 UMask=0077
-ExecStartPre=/opt/maintbot/.venv/bin/python -m app.config_check
+ExecStartPre=/opt/maintbot/.venv/bin/python -m app.config_check --service-log
 ExecStart=/opt/maintbot/.venv/bin/python -m app.launcher
 Restart=on-failure
 RestartPreventExitStatus=75

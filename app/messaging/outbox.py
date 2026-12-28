@@ -84,13 +84,10 @@ async def _send(bot, uid: int, event: dict[str, Any], state: dict[str, Any], att
         message = await deliver_payload(bot, uid, payload)
     except (Forbidden, BadRequest) as exc:
         status = "terminal" if isinstance(exc, Forbidden) else DEAD_LETTER_STATUS
-        logger.warning(
-            "Outbox permanent delivery error event=%s recipient=%s type=%s status=%s",
+        logger.error(
+            "Permanent delivery failure event=%s",
             event["id"],
-            uid,
-            type(exc).__name__,
-            status,
-            extra={"user_id": uid, "action": f"outbox_{status}"},
+            extra={"user_id": uid, "action": f"outbox_{status}", "error_type": type(exc).__name__, "result": status},
         )
         return recipient_state(state, status=status, attempts=attempts, error=type(exc).__name__)
     except (RetryAfter, NetworkError, OSError) as exc:
@@ -101,12 +98,26 @@ async def _send(bot, uid: int, event: dict[str, Any], state: dict[str, Any], att
             delay = min(3600.0, 2.0 ** min(attempts, 10))
         dead = should_dead_letter(event, attempts=attempts, now=datetime.now(timezone.utc), state=state)
         if dead:
-            logger.warning(
-                "Outbox moved to dead letter event=%s recipient=%s attempts=%s",
+            logger.error(
+                "Delivery moved to dead letter event=%s",
                 event["id"],
-                uid,
-                attempts,
-                extra={"user_id": uid, "action": "outbox_dead_letter"},
+                extra={
+                    "user_id": uid,
+                    "action": "outbox_dead_letter",
+                    "attempts": attempts,
+                    "error_type": type(exc).__name__,
+                },
+            )
+        else:
+            logger.warning(
+                "Delivery deferred",
+                extra={
+                    "user_id": uid,
+                    "action": "outbox_retry",
+                    "attempts": attempts,
+                    "retry_sec": delay,
+                    "error_type": type(exc).__name__,
+                },
             )
         return recipient_state(
             state,
@@ -122,6 +133,8 @@ async def _send(bot, uid: int, event: dict[str, Any], state: dict[str, Any], att
         return recipient_state(state, status=DEAD_LETTER_STATUS, attempts=attempts, error=type(exc).__name__)
 
     if event["completion"].get("type") != REVIEW_COMPLETION_TYPE:
+        if attempts > 1:
+            logger.info("Delivery succeeded after retry", extra={"user_id": uid, "attempts": attempts})
         return recipient_state(state, status="delivered", attempts=attempts)
     coordinates = delivery_coordinates(message, uid)
     if coordinates is None:
@@ -208,6 +221,11 @@ async def process_outbox(bot) -> int:
 
 
 async def process_outbox_job(context) -> None:
+    clock = asyncio.get_running_loop().time
+    started = clock()
     count = await process_outbox(context.bot)
     if count:
-        logger.info("Outbox deliveries processed: %s", count, extra={"action": "outbox"})
+        logger.info(
+            "Delivery batch completed",
+            extra={"action": "outbox", "processed": count, "duration_ms": round((clock() - started) * 1000)},
+        )

@@ -139,7 +139,7 @@ class StorageFacade(StorageQueries):
             except UpdateAborted:
                 raise
             except Exception:
-                logger.exception("Не удалось обновить SQLite %s", apply.__name__)
+                logger.exception("SQLite update failed in %s", apply.__name__)
                 raise
 
     async def update_review_message(

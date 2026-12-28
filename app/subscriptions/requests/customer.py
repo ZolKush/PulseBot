@@ -10,6 +10,7 @@ from ...bot.guards import require_auth
 from ...bot.ui import html_escape
 from ...messaging.review_refs import review_completion
 from ...remnawave.account_state import UNAVAILABLE_TEXT, user_changes_available, uses_panel
+from ...runtime.logging import logger
 from ...storage import (
     UserData,
     product_settings_snapshot,
@@ -182,6 +183,7 @@ async def purchase_create_cb(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return "created", request_id
 
     outcome, _request_id = await update_user_data(create)
+    logger.info("Purchase request processed", extra={"user_id": user_id, "action": "purchase", "result": outcome})
     texts = {
         "created": "✅ Заявка на покупку создана. Сотрудник отправит реквизиты после проверки.",
         "exists": "Заявка на покупку уже находится в обработке.",

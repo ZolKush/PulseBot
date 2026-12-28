@@ -56,14 +56,22 @@ async def _preview(row: Row, actor: int, template: str, confirmation: str) -> Sc
     if message := await _verify(row):
         return notice(message)
 
-    def apply(data: ImportantData) -> tuple[str, int, str]:
-        return publication(data, row, actor, template, confirmation)
+    def apply(data: ImportantData) -> tuple[str, int, str, bool]:
+        current = data.zabbix_alerts.get("incidents", {}).get(row["key"])
+        before = current.get("state") if current else None
+        result = publication(data, row, actor, template, confirmation)
+        return *result, bool(current and current.get("state") != before)
 
     if template == "close" and confirmation:
         async with incident_delivery_lock(row["key"]):
-            text, count, digest = await update_important_data(apply)
+            text, count, digest, changed = await update_important_data(apply)
     else:
-        text, count, digest = await update_important_data(apply)
+        text, count, digest, changed = await update_important_data(apply)
+    if changed:
+        logger.info(
+            "Incident closed" if template == "close" else "Incident announced",
+            extra={"user_id": actor, "total": count, "action": "incident_" + template},
+        )
     if not digest:
         suffix = f"\nВ очереди получателей — {count}." if count else ""
         return notice(text + suffix)

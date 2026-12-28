@@ -55,6 +55,7 @@ class Integration:
             return
         self.storage_ready = True
         self.paused = bool(control.get("paused"))
+        logger.info("Integration ready", extra={"mode": "paused" if self.paused else "active"})
         if self.webhook:
             try:
                 await self.webhook.start(SETTINGS.REMNAWAVE_WEBHOOK_BIND_HOST, SETTINGS.REMNAWAVE_WEBHOOK_PORT)
@@ -63,6 +64,7 @@ class Integration:
                 await self.store.record("webhook_listener_failed")
             else:
                 self.webhook_listening = True
+                logger.info("Webhook listener started")
 
     async def close(self) -> None:
         if self._closed:
@@ -84,9 +86,11 @@ class Integration:
         # The next free queue tick retries it unless a full sync already succeeded.
         self.sync.full_pending = True
         if self.sync.lock.locked():
+            logger.debug("Synchronization deferred, worker busy")
             return
         async with self.sync.lock:
             if self.paused or time.monotonic() < self.sync.recheck_at:
+                logger.debug("Synchronization deferred", extra={"result": "paused" if self.paused else "backoff"})
                 await self.store.prune()
                 return
             try:
@@ -110,6 +114,8 @@ class Integration:
                 await self.sync.webhook_batch()
             if self.sync.connected and not availability.ready:
                 availability.ready = not _ready_requests()
+        if completed:
+            logger.info("Payment operations processed", extra={"processed": len(completed)})
         for request_id in completed:
             try:
                 await asyncio.wait_for(sync_service_review_messages(context.bot, request_id), timeout=12)

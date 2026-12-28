@@ -1,16 +1,22 @@
 """Core admission, authorization, privacy and support flows."""
 
 import asyncio
+import logging
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from telegram import Update
 from telegram.ext import ApplicationHandlerStop
 
 from app import storage
 from app.access import captcha, commands, request_handlers
 from app.administration.notifications import change_preferences, notifications_cb
+from app.bot import error_notifications, ui
+from app.bot.application import build_application
+from app.bot.error_notifications import ErrorReporter
 from app.bot.guards import StaffAccessLost
 from app.constants import OUTBOX_KIND_SERVER_PROBLEM
 from app.messaging.outbox import process_outbox
@@ -109,6 +115,12 @@ async def test_staff_settings_owner_override_pause_and_restart(isolated_storage,
     await seed_user(_admin(1, admin_level="owner"))
     await seed_user(_admin(2, staff_title="maintenance_engineer"))
     await seed_user(_admin(3))
+    update, ctx = _callback_update(1, "pref:2:off_errors")
+    await notifications_cb(update, ctx)
+    buttons = update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard
+    assert any("Ошибки бота" in b.text and b.callback_data == "pref:2:on_errors" for row in buttons for b in row)
+    assert not allowed(storage.get_user_meta_copy(2), "bot_error", {})
+    assert await change_preferences(2, 2, "on_errors") == "home"
     with pytest.raises(StaffAccessLost):
         await change_preferences(2, 1, "off_zabbix")
     with pytest.raises(ValueError):
@@ -126,6 +138,7 @@ async def test_staff_settings_owner_override_pause_and_restart(isolated_storage,
     assert not allowed(meta, OUTBOX_KIND_SERVER_PROBLEM, {"severity": 2})
     assert allowed(meta, OUTBOX_KIND_SERVER_PROBLEM, {"severity": 5})
     assert allowed(meta, "incident_recovery", {})
+    assert not allowed(meta, "bot_error", {})
     assert not allowed(meta, "maintenance_started", {"urgency": "urgent"})
     assert allowed(meta, "ticket_transferred_assignee_attachment", {})
     assert allowed(meta, "ticket_user_reply", {})
@@ -139,6 +152,7 @@ async def test_staff_settings_owner_override_pause_and_restart(isolated_storage,
     await change_preferences(1, 2, "reset")
     await change_preferences(2, 2, "important")
     meta = storage.get_user_meta_copy(2)
+    assert allowed(meta, "bot_error", {}) and not allowed(meta, "bot_error", {"owner_only": True})
     assert allowed(meta, "maintenance_extended", {"urgency": "urgent"})
     assert not allowed(meta, "maintenance_extended", {"urgency": "planned"})
     assert not allowed(meta, "ticket_created_admin", {"urgency": "p3"})
@@ -205,3 +219,145 @@ async def test_last_ticket_recipient_pauses_after_enqueue(isolated_storage):
     assert sorted(call.kwargs["chat_id"] for call in bot.send_message.await_args_list) == [1, 42]
     assert [call.kwargs["chat_id"] for call in bot.send_photo.await_args_list] == [1]
     assert not storage.outbox_snapshot()
+
+
+@pytest.mark.asyncio
+async def test_error_reports_correlate_and_redact_input_and_filter_recipients(isolated_storage, caplog):
+    await seed_user(_admin(1, admin_level="owner"))
+    await seed_user(_admin(2))
+    await seed_user(_admin(3))
+    await seed_user(_user(42))
+    await change_preferences(3, 3, "off_errors")
+    update, ctx = _callback_update(42, "ticket:open:private-data")
+    reporter = ErrorReporter()
+    try:
+        try:
+            raise ValueError("private message")
+        except ValueError:
+            ui.clip_text("private message", limit="invalid")
+    except TypeError as exc:
+        ctx.error = exc
+    with caplog.at_level(logging.ERROR, logger="maint-bot"):
+        await reporter.on_error(update, ctx)
+    record = next(r for r in caplog.records if getattr(r, "action", "") == "ticket_open")
+    assert record.user_id == 42 and record.section == "Tickets"
+    assert record.error_id.startswith("ERR-") and "ValueError" in record.trace
+    assert "private" not in repr(record.__dict__)
+    send = ctx.bot.send_message
+    assert {call.kwargs["chat_id"] for call in send.await_args_list} == {1, 2}
+    text = send.await_args.kwargs["text"]
+    assert all(word in text for word in (record.error_id, "Тикеты", "TypeError", "Telegram ID", "42", "text_limits.py"))
+    assert "private" not in text
+    update.effective_message.reply_text.assert_not_awaited()
+
+    for source in ("button", "command", "job"):
+        send.reset_mock()
+        update.callback_query = SimpleNamespace(data="rw:confirm:private-data") if source == "button" else None
+        update.effective_message.text = "/remnawave name private-data"
+        ctx.job = SimpleNamespace(name="remnawave_sync") if source == "job" else None
+        await reporter.on_error(None if ctx.job else update, ctx)
+        send.assert_awaited_once()
+        assert send.await_args.kwargs["chat_id"] == 1
+        text = send.await_args.kwargs["text"]
+        assert "RemnaWave" in text and "private" not in text
+        if ctx.job:
+            assert "remnawave_sync" in text and "Telegram ID" not in text
+    await change_preferences(1, 1, "except_1")
+    send.reset_mock()
+    ctx.error = KeyError("private")
+    await reporter.on_error(None, ctx)
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_errors_repeats_and_separate_overflow_summaries(isolated_storage, monkeypatch, caplog):
+    await seed_user(_admin(1, admin_level="owner"))
+    await seed_user(_admin(2))
+    now = 0
+    monkeypatch.setattr(error_notifications, "time", SimpleNamespace(monotonic=lambda: now))
+    reporter = ErrorReporter()
+    update, ctx = _callback_update(42)
+    ctx.error = ValueError()
+    send = ctx.bot.send_message
+    await asyncio.gather(*(reporter.on_error(update, ctx) for _ in range(4)))
+    assert send.await_count == 2
+    first = send.await_args.kwargs["text"]
+    for error in (KeyError(), LookupError(), RuntimeError(), IndexError(), TimeoutError()):
+        ctx.error = error
+        await reporter.on_error(None, ctx)
+    assert send.await_count == 10
+    update.callback_query.data = "rw:sync"
+    await reporter.on_error(update, ctx)
+    codes = [record.error_id for record in caplog.records if hasattr(record, "error_id")]
+    assert len(codes) == 10 and codes[0] in first
+    now = 61
+    send.reset_mock()
+    await reporter.flush(ctx)
+    assert send.await_count == 3
+    for call in send.await_args_list:
+        assert "Дополнительных ошибок · 1" in call.kwargs["text"]
+        if call.kwargs["chat_id"] == 2:
+            assert codes[-1] not in call.kwargs["text"]
+    assert any(codes[-1] in call.kwargs["text"] for call in send.await_args_list)
+    await change_preferences(2, 2, "full_1")
+    send.reset_mock()
+    now = 301
+    await reporter.flush(ctx)
+    await reporter.flush(ctx)
+    send.assert_awaited_once()
+    assert send.await_args.kwargs["chat_id"] == 1
+    assert "Повторов · 3" in send.await_args.kwargs["text"]
+    assert codes[0] in send.await_args.kwargs["text"] and codes[3] in send.await_args.kwargs["text"]
+    await change_preferences(2, 2, "resume")
+    await reporter.flush(ctx)
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_error_delivery_rechecks_after_wait_and_does_not_recurse(isolated_storage, monkeypatch):
+    await seed_user(_admin(1))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def wait():
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(error_notifications, "wait_flood_gate", wait)
+    reporter = ErrorReporter()
+    update, ctx = _callback_update(42)
+    ctx.error = RuntimeError("private message")
+    task = asyncio.create_task(reporter.on_error(update, ctx))
+    await asyncio.wait_for(started.wait(), 2)
+    await change_preferences(1, 1, "off_errors")
+    release.set()
+    await task
+    ctx.bot.send_message.assert_not_awaited()
+    await change_preferences(1, 1, "on_errors")
+    ctx.error = TimeoutError()
+    ctx.bot.send_message.side_effect = TimeoutError()
+    await reporter.on_error(None, ctx)
+    await reporter.on_error(None, ctx)
+    ctx.bot.send_message.assert_awaited_once()
+    assert "Получение обновлений" in ctx.bot.send_message.await_args.kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_ptb_routes_errors_from_updates_and_background_jobs(isolated_storage, monkeypatch):
+    await seed_user(_admin(1, admin_level="owner"))
+    await seed_user(_admin(2))
+    app = build_application()
+    send = AsyncMock()
+    monkeypatch.setattr(type(app.bot), "send_message", send)
+    user = {"id": 42, "first_name": "Test", "is_bot": False}
+    message = {"message_id": 1, "date": 1, "chat": {"id": 42, "type": "private"}, "from": user}
+    update = Update.de_json({"update_id": 1, "message": dict(message, text="private input")}, app.bot)
+    await app.process_error(update, RuntimeError("private text"))
+    assert send.await_count == 2
+    text = send.await_args.kwargs["text"]
+    assert "Обработка сообщения" in text and "42" in text and "private" not in text
+    send.reset_mock()
+    job = app.job_queue.run_once(AsyncMock(), when=60, name="remnawave_queue")
+    await app.process_error(None, ValueError(), job=job)
+    send.assert_awaited_once()
+    assert send.await_args.kwargs["chat_id"] == 1
+    assert "remnawave_queue" in send.await_args.kwargs["text"]
