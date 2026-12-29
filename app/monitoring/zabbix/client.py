@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import asyncio
-import json
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -11,12 +9,9 @@ import httpx
 from .attribution import remnawave_hosts, remnawave_target
 from .metric_keys import METRIC_PATTERNS, metric_family
 from .models import Comment, Host, HostOrigin, Metric, Problem
+from .rpc import ZabbixError, read_rpc
 
 _MAX_RESPONSE = 8 * 1024 * 1024
-
-
-class ZabbixError(Exception):
-    """Safe to log. Never includes credentials, response data or host URLs."""
 
 
 def _rows(value: Any) -> list[dict]:
@@ -91,21 +86,7 @@ class ZabbixClient:
     async def _rpc(self, method: str, params: dict | list, *, authenticated: bool = True) -> Any:
         if not self._url or (authenticated and not self._token):
             raise ZabbixError("Zabbix API credentials are missing")
-        try:
-            payload = await asyncio.wait_for(self._post(method, params, authenticated=authenticated), timeout=15)
-            envelope = json.loads(payload)
-        except httpx.HTTPStatusError as exc:
-            raise ZabbixError(f"{method} returned HTTP {exc.response.status_code}") from None
-        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError, RecursionError, asyncio.TimeoutError) as exc:
-            raise ZabbixError(f"{method} failed ({type(exc).__name__})") from None
-        if not isinstance(envelope, dict) or envelope.get("jsonrpc") != "2.0" or envelope.get("id") != 1:
-            raise ZabbixError(f"{method} returned an invalid JSON-RPC envelope")
-        if "error" in envelope:
-            error = envelope["error"]
-            code = error.get("code") if isinstance(error, dict) else None
-            detail = f" {code}" if type(code) is int else ""
-            raise ZabbixError(f"{method} returned JSON-RPC error{detail}")
-        return envelope.get("result")
+        return await read_rpc(method, lambda: self._post(method, params, authenticated=authenticated))
 
     async def _request(self, method: str, params: dict) -> list[dict]:
         return _rows(await self._rpc(method, params))

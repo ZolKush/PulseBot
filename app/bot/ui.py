@@ -98,11 +98,7 @@ async def safe_edit_or_reply(
         ):
             raise
         logger.warning("Panel edit unavailable, sending a new message (%s)", type(error).__name__)
-    try:
-        return await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    except Exception as error:
-        logger.error("Fallback message delivery failed (%s)", type(error).__name__)
-        return None
+    return await message.reply_text(text, parse_mode=parse_mode, reply_markup=reply_markup)
 
 
 # Existing formatters insert SEP on a separate line.  An empty value preserves

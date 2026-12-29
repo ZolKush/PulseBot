@@ -6,7 +6,6 @@ from typing import Any
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
-from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from ..config import (
@@ -22,6 +21,7 @@ from ..messaging.message_cleanup import record_navigation_result
 from ..storage import get_user_meta_copy
 from ..users.staff import can_manage_maintenance_meta
 from .guards import get_user_id, has_subscriber_access, is_admin, require_auth
+from .ui import clip_html_message, safe_edit_or_reply
 
 
 def main_menu_inline_kb_for_meta(meta: dict[str, Any] | None) -> InlineKeyboardMarkup:
@@ -68,21 +68,21 @@ def main_menu_text(is_admin_user: bool, text: str = "Меню:") -> str:
 async def show_main_menu(update: Update, text: str = "Меню:") -> None:
     query = update.callback_query
     markup = main_menu_inline_kb(update)
-    text = main_menu_text(is_admin(update), text=text)
+    text = clip_html_message(main_menu_text(is_admin(update), text=text))
+    message = update.effective_message
     if query:
         await query.answer()
-        try:
-            result = await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
-        except BadRequest as error:
-            if "message is not modified" in str(error).lower():
-                return
-            raise
-        await record_navigation_result(update, result)
-        return
-    message = update.effective_message
-    if message:
+        if message:
+            result = await safe_edit_or_reply(message, text, reply_markup=markup)
+        elif update.effective_chat:
+            result = await update.effective_chat.send_message(text, parse_mode=ParseMode.HTML, reply_markup=markup)
+        else:
+            return
+    elif message:
         result = await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
-        await record_navigation_result(update, result)
+    else:
+        return
+    await record_navigation_result(update, result)
 
 
 @require_auth

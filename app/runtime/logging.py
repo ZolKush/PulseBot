@@ -26,6 +26,9 @@ _PRIVATE_KEY = re.compile(
 _FIELDS = (
     "error_id",
     "error_type",
+    "reason",
+    "http_status",
+    "operation",
     "user_id",
     "chat_id",
     "action",

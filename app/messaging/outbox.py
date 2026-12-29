@@ -35,6 +35,7 @@ from .payloads import deliver_payload
 from .preferences import INCIDENT_KINDS, allowed
 from .review_delivery import complete_review_registration
 from .review_refs import OWNER_NOTICES, REVIEW_COMPLETION_TYPE, can_review
+from .telegram_network import managed_delivery
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
 
 _PROCESS_LOCK = asyncio.Lock()
@@ -81,7 +82,8 @@ async def _send(bot, uid: int, event: dict[str, Any], state: dict[str, Any], att
     kind = event["kind"]
     try:
         payload = connection_outbox_payload(meta) if kind == "remnawave_link" and meta else event["payload"]
-        message = await deliver_payload(bot, uid, payload)
+        with managed_delivery():
+            message = await deliver_payload(bot, uid, payload)
     except (Forbidden, BadRequest) as exc:
         status = "terminal" if isinstance(exc, Forbidden) else DEAD_LETTER_STATUS
         logger.error(

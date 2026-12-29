@@ -14,6 +14,7 @@ from telegram.error import RetryAfter
 from ..config import ERROR_NOTIFY_INTERVAL_SEC, logger
 from ..messaging.audience import staff_for
 from ..messaging.preferences import allowed
+from ..messaging.telegram_network import PollingHealth, is_network_failure, log_request_failure, managed_delivery
 from ..messaging.telegram_rate import extend_flood_gate, retry_after_seconds, wait_flood_gate
 from ..runtime.diagnostics import safe_trace
 from ..storage import get_user_meta_copy
@@ -58,7 +59,8 @@ class _Group:
 
 
 class ErrorReporter:
-    def __init__(self) -> None:
+    def __init__(self, polling: PollingHealth | None = None) -> None:
+        self._polling = polling or PollingHealth()
         self._groups: dict[tuple[str, ...], _Group] = {}
         self._overflow: dict[bool, _Group] = {}
         self._cards: deque[float] = deque()
@@ -104,19 +106,29 @@ class ErrorReporter:
 
     async def on_error(self, update: object, context: Any) -> None:
         try:
-            report = describe_error(update, context)
             error = context.error
+            network = is_network_failure(error)
+            if network and update is None and getattr(context, "job", None) is None:
+                self._polling.failed(error)
+                return
+            report = describe_error(update, context)
+            details = {
+                "error_id": report.code,
+                "section": report.section,
+                "error_type": report.error_type,
+                "user_id": report.user_id,
+                "action": report.action,
+                "job": report.job,
+                "location": report.location or None,
+                "function": report.function or None,
+            }
+            if network:
+                log_request_failure(error, **details)
+                return
             logger.error(
                 "Unhandled exception",
                 extra={
-                    "error_id": report.code,
-                    "section": report.section,
-                    "error_type": report.error_type,
-                    "user_id": report.user_id,
-                    "action": report.action,
-                    "job": report.job,
-                    "location": report.location or None,
-                    "function": report.function or None,
+                    **details,
                     "trace": safe_trace(error, error.__traceback__) if isinstance(error, BaseException) else None,
                 },
             )
@@ -137,7 +149,8 @@ class ErrorReporter:
             async with self._slots:
                 await wait_flood_gate()
                 if allowed(get_user_meta_copy(uid), "bot_error", {"owner_only": owner_only}):
-                    await bot.send_message(chat_id=uid, text=text, parse_mode=ParseMode.HTML)
+                    with managed_delivery():
+                        await bot.send_message(chat_id=uid, text=text, parse_mode=ParseMode.HTML)
 
         async def notify(uid: int, owner_only: bool, text: str) -> None:
             try:

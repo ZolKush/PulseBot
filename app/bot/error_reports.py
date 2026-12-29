@@ -63,6 +63,7 @@ _COMMANDS = {
 }
 _ACTIONS = {
     "menu:home": "Главное меню",
+    "menu:help": "Помощь",
     "menu:status": "Статус серверов",
     "menu:ticket": "Меню тикетов",
     "menu:maint": "Меню техработ",
@@ -223,6 +224,8 @@ def describe_error(update: Any, context: Any) -> ErrorReport:
         for cause in causes(error):
             for filename, line, name in frames(cause.__traceback__):
                 path = app_path(filename)
+                if path == "messaging/telegram_network.py":
+                    continue
                 if not path:
                     if cause is error and "site-packages" in filename:
                         external_location, external_function = f"{Path(filename).name}:{line}", name

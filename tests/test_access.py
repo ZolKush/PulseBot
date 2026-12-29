@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from telegram import Update
+from telegram.error import BadRequest, TimedOut
 from telegram.ext import ApplicationHandlerStop
 
 from app import storage
@@ -26,6 +27,34 @@ from app.tickets.operations import TicketFlowError, create_ticket
 from app.tickets.user_handlers import _queue_created
 from app.users.admin.export_handlers import export_clients_xlsx_cb
 from tests.product_support import _admin, _callback_update, _user, seed_user
+
+
+@pytest.mark.asyncio
+async def test_help_repeated_or_deleted_panel_and_ambiguous_edit(isolated_storage, monkeypatch):
+    await seed_user(_user(42))
+    update, context = _callback_update(42, "menu:help")
+    message = update.effective_message
+    message.edit_text = AsyncMock(
+        side_effect=[
+            BadRequest("Message is not modified"),
+            BadRequest("Message to edit not found"),
+            TimedOut(),
+            BadRequest("Can't parse entities"),
+        ]
+    )
+    track = AsyncMock()
+    monkeypatch.setattr("app.bot.menu.record_navigation_result", track)
+    await commands.cmd_help(update, context)
+    message.reply_text.assert_not_awaited()
+    track.assert_awaited_once_with(update, message)
+    await commands.cmd_help(update, context)
+    message.reply_text.assert_awaited_once()
+    track.assert_awaited_with(update, message.reply_text.return_value)
+    for error in (TimedOut, BadRequest):
+        with pytest.raises(error):
+            await commands.cmd_help(update, context)
+    assert update.callback_query.answer.await_count == 4
+    assert message.reply_text.await_count == 1 and track.await_count == 2
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,7 @@ from .review_refs import (
     review_completion,
     review_references,
 )
+from .telegram_network import managed_delivery
 from .telegram_rate import extend_flood_gate, flood_wait_remaining, retry_after_seconds
 
 
@@ -74,13 +75,14 @@ async def _edit_card(
             return "terminal"
         text, reply_markup = card
         try:
-            await bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=text,
-                parse_mode=ParseMode.HTML,
-                reply_markup=reply_markup,
-            )
+            with managed_delivery():
+                await bot.edit_message_text(
+                    chat_id=chat_id,
+                    message_id=message_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=reply_markup,
+                )
         except BadRequest as exc:
             if _is_not_modified(exc):
                 return "ok"

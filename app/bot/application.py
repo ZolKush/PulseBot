@@ -156,7 +156,7 @@ def build_application() -> Application:
     )
 
     conversations = register_routes(application, remnawave_admin=remnawave_admin)
-    reporter = ErrorReporter()
+    reporter = ErrorReporter(bot.polling)
     register_jobs(
         application, message_cleanup_job=message_cleanup_job, error_summary_job=reporter.flush, integration=integration
     )

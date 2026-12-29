@@ -17,9 +17,8 @@ from ..bot.guards import (
     require_private,
 )
 from ..bot.help import render_help_message
-from ..bot.menu import main_menu_inline_kb, show_main_menu
+from ..bot.menu import show_main_menu
 from ..config import ADMIN_PASSWORD, OWNER_PASSWORD, TZ, logger
-from ..messaging.message_cleanup import record_navigation_result
 from ..messaging.review_sync import sync_service_review_messages_for_user
 from ..storage import get_user_meta_copy, product_settings_snapshot
 from .operations import (
@@ -81,24 +80,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @require_private
 @require_auth
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    text = render_help_message(product_settings_snapshot())
-    query = update.callback_query
-    message = update.effective_message
-    if query and message:
-        await query.answer()
-        result = await query.edit_message_text(
-            text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=main_menu_inline_kb(update),
-        )
-        await record_navigation_result(update, result)
-    elif message:
-        result = await message.reply_text(
-            text,
-            parse_mode=ParseMode.HTML,
-            reply_markup=main_menu_inline_kb(update),
-        )
-        await record_navigation_result(update, result)
+    await show_main_menu(update, text=render_help_message(product_settings_snapshot()))
 
 
 async def cmd_auth(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -8,11 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from telegram import Update
 from telegram.constants import ChatType
 from telegram.error import Forbidden, NetworkError, RetryAfter
 from telegram.ext import ExtBot
 
 from ..config import logger
+from .telegram_network import PollingHealth, PollingRequest, TelegramRequest
 from .telegram_rate import extend_flood_gate, retry_after_seconds, wait_flood_gate
 
 _REGISTRY_KEY = "maintbot_navigation_registry_v2"
@@ -294,12 +296,24 @@ class MessageTracker:
 class TrackingExtBot(ExtBot):
     """ExtBot carrying an opt-in navigation tracker for UI helpers."""
 
-    __slots__ = ("message_tracker",)
+    __slots__ = ("message_tracker", "polling")
     message_tracker: MessageTracker
+    polling: PollingHealth
 
     def __init__(self, token: str, *, message_tracker: MessageTracker) -> None:
-        super().__init__(token=token)
+        polling = PollingHealth()
+        super().__init__(token=token, request=TelegramRequest(), get_updates_request=PollingRequest(polling))
         object.__setattr__(self, "message_tracker", message_tracker)
+        object.__setattr__(self, "polling", polling)
+
+    async def get_updates(
+        self, offset=None, limit=None, timeout=None, allowed_updates=None, **kwargs: Any
+    ) -> tuple[Update, ...]:
+        updates = await super().get_updates(offset, limit, timeout, allowed_updates, **kwargs)
+        # A valid empty long poll is also a success. Ignore PTB's final offset acknowledgement.
+        if timeout is None or timeout:
+            self.polling.restored()
+        return updates
 
 
 async def record_navigation_message(

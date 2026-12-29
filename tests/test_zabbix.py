@@ -136,6 +136,10 @@ async def test_admin_alert_is_delivered_once_across_restart(isolated_storage, za
     assert caplog.text.count("Monitoring initialized") == 1
     assert "Monitoring state unchanged" not in caplog.text
     hosts = zabbix["host.get"]
+    state = storage.zabbix_alerts_snapshot()
+    zabbix["host.get"] = None
+    await alerts.zabbix_problem_alerts_job(None)
+    assert storage.zabbix_alerts_snapshot() == state
     zabbix["host.get"] = []
     await alerts.zabbix_problem_alerts_job(None)
     zabbix["host.get"] = hosts
